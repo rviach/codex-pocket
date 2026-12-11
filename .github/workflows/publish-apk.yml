@@ -21,6 +21,5 @@ jobs:
         run: |
           cat Codex-Pocket.apk.part-* > Codex-Pocket.apk
           sha256sum -c Codex-Pocket.apk.sha256
-          gh release create v0.5.1 Codex-Pocket.apk Codex-Pocket.apk.sha256 Codex-Pocket-source-v0.5.1.zip \
-            --repo "$GITHUB_REPOSITORY" --target e49ef3cc527132ee9dc817bf92d33b78d4f1bb48 \
-            --prerelease --title 'Codex Pocket 0.5.1' --notes-file release-notes-v0.5.1.md
+          gh release edit v0.5.1 --repo "$GITHUB_REPOSITORY" --notes-file release-notes-v0.5.1.md
+          gh release upload v0.5.1 Codex-Pocket-source-v0.5.1.zip --repo "$GITHUB_REPOSITORY" --clobber
