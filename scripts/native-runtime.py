@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Prepare Android/AArch64 binaries from pinned Termux packages."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import file_digest
+from pathlib import Path
+from shutil import copyfile, copyfileobj
+import subprocess
+import sys
+from zipfile import ZipFile
+
+REPO = "https://packages.termux.dev/apt/termux-main/pool/main/"
+PREFIX = Path("data/data/com.termux/files/usr")
+PACKAGES = {
+    "codex": ("c/codex/codex_0.175.0_aarch64.deb", "5d388665401d4bb5aefe5a0d31bb616951cdf8125b548641976073bcb2ac9835"),
+    "openssl": ("o/openssl/openssl_1:3.6.5_aarch64.deb", "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"),
+    "ca-certificates": ("c/ca-certificates/ca-certificates_1:2026.12.03_all.deb", "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"),
+    "pcre2": ("p/pcre2/pcre2_10.49_aarch64.deb", "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724"),
+    "ripgrep": ("r/ripgrep/ripgrep_16.0.0_aarch64.deb", "b24d44fd66baf62aeee78c12fabe9dcac6424add0daa271645312d4276be9f59"),
+    "bash": ("b/bash/bash_5.3.20_aarch64.deb", "26b5b3ab5b0ac0e3b372ac1e7ddd89270519c1eb25b88fe4175485c2de8086b2"),
+    "libandroid-support": ("liba/libandroid-support/libandroid-support_29-1_aarch64.deb", "f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"),
+    "libiconv": ("libi/libiconv/libiconv_1.19.1_aarch64.deb", "a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"),
+    "ncurses": ("n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb", "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99"),
+    "readline": ("r/readline/readline_8.3.6_aarch64.deb", "616cc73009bc0223f61caed8dd09455714455aa5ea5e180126e2f69c4c775136"),
+}
+EXECUTABLES = {
+    "codex": ("bin/codex", "libpocketcodex.so"),
+    "bash": ("bin/bash", "libpocketbash.so"),
+    "ripgrep": ("bin/rg", "libpocketrg.so"),
+}
+# Android extracts APK native entries named lib*.so. Keep replacement names the
+# same length so ELF string offsets and symbol version references stay valid.
+LIBRARY_NAMES = {
+    "libssl.so.3": "libossl3.so",
+    "libcrypto.so.3": "libcrypto3x.so",
+    "libreadline.so.8": "libreadline8x.so",
+    "libncursesw.so.6": "libncursesw6x.so",
+}
+HOST_NAME = "libcodexmodehost_.so"
+PTY_APK = "termux-terminal-v0.118.3.apk"
+PTY_URL = ("https://github.com/termux/termux-app/releases/download/v0.118.3/"
+           "termux-app_v0.118.3%2Bgithub-debug_arm64-v8a.apk")
+PTY_SHA256 = "72fdb596045116bf5ba1b5bdf5b26fddb9acc0bd074ad9f2da9eb0ae85e83a4e"
+
+
+def fetch(cache, name):
+    url, expected = PACKAGES[name]
+    archive = cache / (name + ".deb")
+    if not archive.is_file():
+        partial = archive.with_suffix(".part")
+        subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "120",
+                        REPO + url, "-o", partial], check=True)
+        partial.replace(archive)
+    with archive.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(f"Package checksum mismatch: {archive}")
+    subprocess.run(["dpkg-deb", "-x", archive, cache / name], check=True)
+
+
+def package(cache, lib, assets):
+    def stage(pkg, path, name=None):
+        source = cache / pkg / PREFIX / path
+        destination = lib / (name or source.name)
+        data = source.read_bytes()
+        for old, new in LIBRARY_NAMES.items():
+            assert len(old) == len(new)
+            data = data.replace(old.encode() + b"\0", new.encode() + b"\0")
+        if name == EXECUTABLES["codex"][1]:
+            old_host = b"codex-code-mode-host"
+            assert len(old_host) == len(HOST_NAME) and data.count(old_host) == 3
+            data = data.replace(old_host, HOST_NAME.encode())
+        destination.write_bytes(data)
+
+    for pkg, (path, name) in EXECUTABLES.items():
+        stage(pkg, path, name)
+    stage("codex", "bin/codex-code-mode-host", HOST_NAME)
+    stage("openssl", "lib/libssl.so.3", LIBRARY_NAMES["libssl.so.3"])
+    stage("openssl", "lib/libcrypto.so.3", LIBRARY_NAMES["libcrypto.so.3"])
+    stage("readline", "lib/libreadline.so.8.3", LIBRARY_NAMES["libreadline.so.8"])
+    stage("ncurses", "lib/libncursesw.so.6.5", LIBRARY_NAMES["libncursesw.so.6"])
+    stage("pcre2", "lib/libpcre2-8.so")
+    stage("libandroid-support", "lib/libandroid-support.so")
+    stage("libiconv", "lib/libiconv.so")
+    cert = cache / "ca-certificates" / PREFIX / "etc/tls/cert.pem"
+    copyfile(cert, assets / "cert.pem")
+    for notice in ("LICENSE", "NOTICE"):
+        copyfile(cache / "codex" / PREFIX / "share/doc/codex" / notice, assets / f"codex-{notice}")
+    copyfile(cache / "ncurses" / PREFIX / "share/terminfo/x/xterm-256color", assets / "xterm-256color")
+
+
+def package_pty(cache, lib):
+    archive = cache / PTY_APK
+    if not archive.is_file():
+        partial = archive.with_suffix(".part")
+        subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "120",
+                        PTY_URL, "-o", partial], check=True)
+        partial.replace(archive)
+    with archive.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != PTY_SHA256:
+            raise ValueError(f"PTY package checksum mismatch: {archive}")
+    with ZipFile(archive) as apk, (lib / "libtermux.so").open("wb") as target:
+        with apk.open("lib/arm64-v8a/libtermux.so") as source:
+            copyfileobj(source, target)
+
+
+if __name__ == "__main__":
+    cache, lib, assets = [Path(arg).resolve() for arg in sys.argv[1:]]
+    for directory in (cache, lib, assets):
+        directory.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda name: fetch(cache, name), PACKAGES))
+    package(cache, lib, assets)
+    package_pty(cache, lib)

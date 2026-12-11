@@ -1,0 +1,129 @@
+package dev.codexpocket;
+
+import static dev.codexpocket.IosStyle.*;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+final class IosSheet {
+    private final Context context;
+    private final Dialog dialog;
+    private final LinearLayout card;
+    private final LinearLayout items;
+
+    IosSheet(Context context, String title) {
+        this.context = context;
+        dialog = new Dialog(context);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(context, 16), dp(context, 8), dp(context, 16), dp(context, 16));
+        card.setBackground(panel(context, SURFACE, 26));
+
+        View handle = new View(context);
+        handle.setBackground(panel(context, 0xff64646a, 4));
+        LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(context, 36), dp(context, 5));
+        grip.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(handle, grip);
+
+        LinearLayout top = new LinearLayout(context);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = text(context, title, 22, TEXT, true);
+        top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(action(context, "Done", "Close " + title, BLUE, dialog::dismiss),
+            new LinearLayout.LayoutParams(-2, dp(context, 50)));
+        card.addView(top);
+
+        ScrollView scroll = new ScrollView(context) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int limit = Math.round(getResources().getDisplayMetrics().heightPixels * .63f);
+                int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                    ? limit : Math.min(limit, MeasureSpec.getSize(heightSpec));
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.setVerticalScrollBarEnabled(false);
+        items = new LinearLayout(context);
+        items.setOrientation(LinearLayout.VERTICAL);
+        items.setBackground(panel(context, ELEVATED, 15));
+        items.setClipToOutline(true);
+        scroll.addView(items);
+        card.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        dialog.setContentView(card);
+    }
+
+    void note(CharSequence message) {
+        TextView note = text(context, message, 15, SECONDARY, false);
+        note.setPadding(dp(context, 13), dp(context, 13), dp(context, 13), dp(context, 13));
+        note.setLineSpacing(dp(context, 4), 1f);
+        note.setTextIsSelectable(true);
+        add(note);
+    }
+
+    void row(String title, String detail, boolean selected, Runnable onClick) {
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(context, 52));
+        row.setPadding(dp(context, 14), dp(context, 10), dp(context, 10), dp(context, 10));
+        row.setBackground(tap(context, 0x00000000, 0));
+        LinearLayout labels = new LinearLayout(context);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text(context, title, 17, TEXT, false));
+        if (detail != null && !detail.isEmpty()) {
+            TextView hint = text(context, detail, 13, SECONDARY, false);
+            hint.setPadding(0, dp(context, 4), 0, 0);
+            labels.addView(hint);
+        }
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        if (selected) row.addView(text(context, "✓", 17, BLUE, true));
+        row.setOnClickListener(view -> {
+            dialog.dismiss();
+            onClick.run();
+        });
+        row.setFocusable(true);
+        row.setSelected(selected);
+        add(row);
+    }
+
+    void add(View content) {
+        if (items.getChildCount() != 0) {
+            View divider = new View(context);
+            divider.setBackgroundColor(SEPARATOR);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, 1);
+            params.leftMargin = dp(context, 14);
+            items.addView(divider, params);
+        }
+        items.addView(content, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    void show() {
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window == null) return;
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+        window.setGravity(Gravity.BOTTOM);
+        window.setDimAmount(.52f);
+        window.setNavigationBarColor(SURFACE);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        card.setTranslationY(dp(context, 26));
+        card.setAlpha(.60f);
+        card.animate().translationY(0).alpha(1f).setDuration(210)
+            .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    void dismiss() {
+        dialog.dismiss();
+    }
+}

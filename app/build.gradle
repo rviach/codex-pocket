@@ -1,0 +1,37 @@
+plugins { id 'com.android.application' }
+
+def runtimeDir = layout.buildDirectory.dir('generated/runtime')
+def runtimeScript = rootProject.file('scripts/native-runtime.py')
+def prepareRuntime = tasks.register('prepareRuntime', Exec) {
+    inputs.file(runtimeScript)
+    outputs.dir(runtimeDir)
+    commandLine 'python3', runtimeScript,
+        rootProject.layout.buildDirectory.dir('packages').get().asFile,
+        runtimeDir.get().dir('jniLibs/arm64-v8a').asFile,
+        runtimeDir.get().dir('assets').asFile
+}
+
+android {
+    namespace 'dev.codexpocket'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.codexpocket'
+        minSdk 26
+        targetSdk 35
+        versionCode 7
+        versionName '0.5.1'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main {
+        jniLibs.srcDir runtimeDir.map { it.dir('jniLibs') }
+        assets.srcDir runtimeDir.map { it.dir('assets') }
+    }
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += ['**/*.so']
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn prepareRuntime }
+
+dependencies { implementation 'androidx.annotation:annotation:1.3.0' }
