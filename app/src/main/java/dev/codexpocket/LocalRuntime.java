@@ -65,7 +65,7 @@ final class LocalRuntime {
              BufferedWriter output = new BufferedWriter(new OutputStreamWriter(
                  process.getOutputStream(), StandardCharsets.UTF_8))) {
             send(output, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
-                + "\"params\":{\"clientInfo\":{\"name\":\"codex_pocket\",\"version\":\"0.5.1\"}}}");
+                + "\"params\":{\"clientInfo\":{\"name\":\"codex_pocket\",\"version\":\"0.5.2\"}}}");
             response(input, 1);
             send(output, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}");
             String threadId = thread;

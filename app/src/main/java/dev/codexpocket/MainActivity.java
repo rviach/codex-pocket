@@ -4,12 +4,14 @@ import static dev.codexpocket.IosStyle.*;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.ContentValues;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -22,6 +24,7 @@ import android.text.TextUtils;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.animation.DecelerateInterpolator;
@@ -41,6 +44,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +67,7 @@ public final class MainActivity extends Activity {
     private static final int ATTACH_IMAGES = 12;
     private static final int ATTACH_FILES = 13;
     private static final int TAKE_PHOTO = 14;
+    private static final int INSTALL_PERMISSION = 15;
     private static final int BG = BACKGROUND;
     private static final int MUTED = SECONDARY;
 
@@ -76,6 +83,7 @@ public final class MainActivity extends Activity {
     private File project;
     private String thread = "";
     private String deviceCode = "";
+    private File updateApk;
     private Uri cameraOutputUri;
     private String model = "";
     private String effort = "";
@@ -87,10 +95,13 @@ public final class MainActivity extends Activity {
     private boolean terminal;
     private boolean usage;
     private boolean showToolActivity;
+    private boolean menuShowing;
     private boolean startTerminalWhenIdle;
     private long terminalCodexStarted;
 
     private FrameLayout content;
+    private FrameLayout rootLayer;
+    private FrameLayout menuLayer;
     private ScrollView chatScroll;
     private LinearLayout chat;
     private LinearLayout usageContent;
@@ -122,7 +133,44 @@ public final class MainActivity extends Activity {
         page.setBackgroundColor(BG);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        page.setOnApplyWindowInsetsListener((view, insets) -> {
+        rootLayer = new FrameLayout(this) {
+            private float touchX;
+            private float touchY;
+            private boolean edge;
+            private boolean consumed;
+
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    touchX = event.getX();
+                    touchY = event.getY();
+                    int edgeSize = dp(26);
+                    edge = menuShowing ? touchX > getWidth() - edgeSize : touchX < edgeSize;
+                    consumed = false;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && edge && !consumed) {
+                    float dx = event.getX() - touchX;
+                    float dy = event.getY() - touchY;
+                    if (Math.abs(dx) > dp(80) && Math.abs(dx) > Math.abs(dy)) {
+                        if (!menuShowing && dx > 0) showMainMenu();
+                        else if (menuShowing && dx < 0) hideMainMenu();
+                        consumed = true;
+                        return true;
+                    }
+                }
+                if (consumed) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                        || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                        consumed = false;
+                        edge = false;
+                    }
+                    return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) edge = false;
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        rootLayer.setBackgroundColor(BG);
+        rootLayer.setOnApplyWindowInsetsListener((view, insets) -> {
             int bottom = insets.getSystemWindowInsetBottom();
             if (Build.VERSION.SDK_INT >= 30) {
                 bottom = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()).bottom;
@@ -132,7 +180,11 @@ public final class MainActivity extends Activity {
             return insets;
         });
         page.setFocusableInTouchMode(true);
-        setContentView(page);
+        rootLayer.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        menuLayer = new FrameLayout(this);
+        menuLayer.setVisibility(View.GONE);
+        rootLayer.addView(menuLayer, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(rootLayer);
         page.requestFocus();
         buildHeader(page);
         buildContent(page);
@@ -144,8 +196,10 @@ public final class MainActivity extends Activity {
     private void buildHeader(LinearLayout page) {
         LinearLayout header = row();
         header.setPadding(dp(8), 0, dp(8), 0);
-        ImageView chats = iconButton(R.drawable.ic_back, "Chats", BG, BLUE, this::chooseHistory);
-        header.addView(chats, size(44, 48));
+        header.setBackgroundColor(0x6622262d);
+        header.setElevation(dp(4));
+        ImageView menu = iconButton(R.drawable.ic_back, "Main menu", 0x00000000, BLUE, this::showMainMenu);
+        header.addView(menu, size(44, 48));
         projectName = text("", 17, TEXT, true);
         projectName.setSingleLine(true);
         projectName.setGravity(Gravity.CENTER);
@@ -153,8 +207,7 @@ public final class MainActivity extends Activity {
         projectName.setOnClickListener(view -> chooseProject());
         projectName.setFocusable(true);
         header.addView(projectName, new LinearLayout.LayoutParams(0, dp(56), 1));
-        ImageView options = iconButton(R.drawable.ic_menu, "Main menu", BG, TEXT, this::showMenu);
-        header.addView(options, size(44, 48));
+        header.addView(new View(this), size(44, 48));
         page.addView(header);
     }
 
@@ -725,11 +778,23 @@ public final class MainActivity extends Activity {
     }
 
     private void showComposerOptions() {
-        showComposerSheet(null);
+        IosSheet sheet = new IosSheet(this, "Add");
+        sheet.iconRow(R.drawable.ic_model, "Model & effort", currentModelSummary(), this::showModelSettings);
+        sheet.iconRow(R.drawable.ic_camera, "Camera", null, this::takePhoto);
+        sheet.iconRow(R.drawable.ic_photo, "Photos", null, this::selectImages);
+        sheet.iconRow(R.drawable.ic_files, "Files", null, this::selectFiles);
+        sheet.show();
     }
 
-    private void loadModelOptions() {
-        if (busy || terminalPane.isCodexRunning()) return;
+    private void showModelSettings() {
+        if (busy || terminalPane.isCodexRunning()) {
+            showModelSheet("Wait until the current task finishes.");
+            return;
+        }
+        if (!modelCatalog.isEmpty()) {
+            showModelSheet(null);
+            return;
+        }
         File cwd = project;
         run("Loading models…", true, () -> {
             List<ModelChoice> choices = new ArrayList<>();
@@ -756,26 +821,25 @@ public final class MainActivity extends Activity {
                 return () -> {
                     modelCatalog.clear();
                     modelCatalog.addAll(choices);
-                    showComposerSheet(choices.isEmpty() ? "No models available." : null);
+                    showModelSheet(choices.isEmpty() ? "No models available." : null);
                 };
             } catch (Exception error) {
                 return () -> {
                     appendLog("! " + error.getMessage() + "\n");
-                    showComposerSheet("Could not load models. Check your sign-in and try again.");
+                    showModelSheet("Sign in to load models.");
                 };
             }
         });
     }
 
-    private void showComposerSheet(String note) {
-        IosSheet sheet = new IosSheet(this, "New message");
-        sheet.note("MODEL");
+    private void showModelSheet(String note) {
+        IosSheet sheet = new IosSheet(this, "Model & effort");
         sheet.row("Automatic", null, model.isEmpty(), () -> setModel(""));
         for (ModelChoice choice : modelCatalog) {
             sheet.row(choice.name, choice.recommended ? "Default" : null, choice.id.equals(model),
                 () -> setModel(choice.id));
         }
-        sheet.note("REASONING EFFORT");
+        sheet.note("EFFORT");
         sheet.row("Model default", null, effort.isEmpty(), () -> setEffort(""));
         ModelChoice selected = null;
         for (ModelChoice choice : modelCatalog) if (choice.id.equals(model)) selected = choice;
@@ -788,23 +852,21 @@ public final class MainActivity extends Activity {
             sheet.note("Choose a model to see its supported effort levels.");
         }
         if (note != null) sheet.note(note);
-        if (modelCatalog.isEmpty()) {
-            if (busy || terminalPane.isCodexRunning()) {
-                sheet.note("Model list is unavailable while a task is running.");
-            } else {
-                sheet.row("Load model list", null, false, this::loadModelOptions);
-            }
+        if (modelCatalog.isEmpty() && !busy && !terminalPane.isCodexRunning()) {
+            sheet.row("Retry", null, false, this::showModelSettings);
         } else if (!busy && !terminalPane.isCodexRunning()) {
             sheet.row("Refresh model list", null, false, () -> {
                 modelCatalog.clear();
-                loadModelOptions();
+                showModelSettings();
             });
         }
-        sheet.note("ATTACH");
-        sheet.row("Take photo", "Use the camera", false, this::takePhoto);
-        sheet.row("Choose photos", "Select one or more images", false, this::selectImages);
-        sheet.row("Browse files", "Attach documents and other files", false, this::selectFiles);
         sheet.show();
+    }
+
+    private String currentModelSummary() {
+        String modelName = model.isEmpty() ? "Automatic" : model;
+        for (ModelChoice choice : modelCatalog) if (choice.id.equals(model)) modelName = choice.name;
+        return modelName + " · " + (effort.isEmpty() ? "Default effort" : effort);
     }
 
     private void setModel(String id) {
@@ -955,23 +1017,126 @@ public final class MainActivity extends Activity {
             .format(new java.util.Date(time));
     }
 
-    private void showMenu() {
-        IosSheet sheet = new IosSheet(this, "Menu");
-        sheet.row("Chats", null, false, this::chooseHistory);
-        sheet.row("Projects", projectTitle(project), false, this::chooseProject);
-        sheet.row("New chat", null, false, this::newChat);
-        sheet.note("OPEN");
-        sheet.row("Chat", null, !terminal && !usage, () -> showMode(false, true));
-        sheet.row("Terminal", null, terminal, () -> showMode(true, true));
-        sheet.row("Usage limits", null, usage, this::showUsagePanel);
-        sheet.note("WORKSPACE");
-        sheet.row("Tool activity", showToolActivity ? "Shown in chat" : "Hidden in chat", false, this::toggleToolActivity);
-        sheet.row("Import ZIP", null, false, () -> ifIdle(this::selectImport));
-        sheet.row("Export ZIP", null, false, () -> ifIdle(this::selectExport));
-        sheet.row("Sign in to ChatGPT", null, false, () -> ifIdle(() -> account(true)));
-        sheet.row("Check sign-in", null, false, () -> ifIdle(() -> account(false)));
-        sheet.row("Activity log", null, false, this::showLog);
-        sheet.show();
+    private void showMainMenu() {
+        if (menuShowing) return;
+        menuShowing = true;
+        menuLayer.removeAllViews();
+        LinearLayout menu = column();
+        menu.setBackgroundColor(BG);
+        menu.setPadding(dp(16), dp(8), dp(16), dp(8));
+        LinearLayout top = row();
+        TextView close = button("×", "Close menu", BG, MUTED, this::hideMainMenu);
+        close.setTextSize(28);
+        top.addView(close, size(44, 52));
+        TextView title = text("Codex Pocket", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        top.addView(title, new LinearLayout.LayoutParams(0, dp(52), 1));
+        top.addView(new View(this), size(44, 52));
+        menu.addView(top);
+
+        TextView activeProject = text(projectTitle(project), 25, TEXT, true);
+        activeProject.setPadding(dp(8), dp(16), dp(8), dp(2));
+        menu.addView(activeProject);
+        TextView projectHint = text("Local folder used by the agent", 13, MUTED, false);
+        projectHint.setPadding(dp(8), 0, dp(8), dp(16));
+        menu.addView(projectHint);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout items = column();
+        menuGroup(items);
+        menuRow(items, R.drawable.ic_history, "Chats", null, this::chooseHistory);
+        menuRow(items, R.drawable.ic_folder, "Projects", null, this::chooseProject);
+        menuRow(items, R.drawable.ic_plus, "New project", null, this::newProject);
+        menuGroup(items);
+        menuRow(items, R.drawable.ic_chat, "Chat", null, () -> showMode(false, true));
+        menuRow(items, R.drawable.ic_terminal, "Terminal", null, () -> showMode(true, true));
+        menuRow(items, R.drawable.ic_usage, "Usage limits", null, this::showUsagePanel);
+        menuGroup(items);
+        menuRow(items, R.drawable.ic_tool, "Tool activity", showToolActivity ? "Shown" : "Hidden",
+            this::toggleToolActivity);
+        menuRow(items, R.drawable.ic_files, "Import project ZIP", "Open an existing project folder", this::selectImport);
+        menuRow(items, R.drawable.ic_files, "Export project ZIP", null, this::selectExport);
+        menuRow(items, R.drawable.ic_update, "Check for updates", null, this::checkForUpdates);
+        menuRow(items, R.drawable.ic_account, "ChatGPT sign-in", null, () -> account(true));
+        menuRow(items, R.drawable.ic_history, "Activity log", null, this::showLog);
+        scroll.addView(items);
+        menu.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        menuLayer.addView(menu, new FrameLayout.LayoutParams(-1, -1));
+        menuLayer.setVisibility(View.VISIBLE);
+        menuLayer.setAlpha(0f);
+        menuLayer.setTranslationX(-dp(28));
+        menuLayer.animate().alpha(1f).translationX(0).setDuration(190)
+            .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    private void hideMainMenu() {
+        if (!menuShowing) return;
+        menuShowing = false;
+        menuLayer.animate().alpha(0f).translationX(-dp(20)).setDuration(150)
+            .setInterpolator(new DecelerateInterpolator()).withEndAction(() -> {
+                menuLayer.setVisibility(View.GONE);
+                menuLayer.setTranslationX(0);
+            }).start();
+    }
+
+    private void menuGroup(LinearLayout items) {
+        TextView gap = text("", 1, MUTED, false);
+        items.addView(gap, size(-1, 12));
+    }
+
+    private void menuRow(LinearLayout parent, int icon, String label, String detail, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(9), dp(14), dp(9));
+        row.setMinimumHeight(dp(50));
+        row.setBackground(tap(this, 0xff1c1c1e, 14));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(icon);
+        mark.setImageTintList(ColorStateList.valueOf(BLUE));
+        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        row.addView(mark, size(22, 22));
+        TextView title = text(label, 15, TEXT, false);
+        title.setPadding(dp(13), 0, 0, 0);
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (detail != null && !detail.isEmpty()) {
+            TextView hint = text(detail, 12, MUTED, false);
+            row.addView(hint, new LinearLayout.LayoutParams(-2, -2));
+        }
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(4);
+        parent.addView(row, params);
+        row.setOnClickListener(view -> {
+            hideMainMenu();
+            action.run();
+        });
+        row.setFocusable(true);
+    }
+
+    private void newProject() {
+        if (busy || terminalPane.isCodexRunning()) {
+            notice("Finish the current task first.");
+            return;
+        }
+        File next;
+        int index = 1;
+        do {
+            next = new File(projects, "Project " + index++);
+        } while (next.exists());
+        if (!next.mkdirs()) {
+            notice("Could not create the project folder.");
+            return;
+        }
+        openProject(next);
+    }
+
+    @Override public void onBackPressed() {
+        if (menuShowing) {
+            hideMainMenu();
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void toggleToolActivity() {
@@ -1083,6 +1248,152 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
 
+    private void checkForUpdates() {
+        run("Checking for updates…", false, () -> {
+            HttpURLConnection connection = (HttpURLConnection) new URL(
+                "https://api.github.com/repos/rviach/codex-pocket/releases?per_page=20").openConnection();
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("User-Agent", "Codex-Pocket-Android");
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(20000);
+            try {
+                if (connection.getResponseCode() != 200) throw new IOException("GitHub release check failed (" + connection.getResponseCode() + ").");
+                StringBuilder body = new StringBuilder();
+                try (InputStream input = connection.getInputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) body.append(new String(buffer, 0, count, java.nio.charset.StandardCharsets.UTF_8));
+                }
+                JSONArray releases = new JSONArray(body.toString());
+                JSONObject latest = null;
+                String installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                for (int i = 0; i < releases.length(); i++) {
+                    JSONObject release = releases.optJSONObject(i);
+                    if (release == null || release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+                    String tag = release.optString("tag_name").replaceFirst("^[vV]", "");
+                    if (compareVersions(tag, installed) <= 0) continue;
+                    JSONArray assets = release.optJSONArray("assets");
+                    JSONObject apk = null;
+                    for (int j = 0; assets != null && j < assets.length(); j++) {
+                        JSONObject candidate = assets.optJSONObject(j);
+                        if (candidate != null && "Codex-Pocket.apk".equals(candidate.optString("name"))) apk = candidate;
+                    }
+                    if (apk != null) {
+                        latest = new JSONObject(release.toString());
+                        latest.put("apk_url", apk.optString("browser_download_url"));
+                        latest.put("apk_digest", apk.optString("digest"));
+                        break;
+                    }
+                }
+                if (latest == null) return () -> notice("You're up to date.");
+                JSONObject release = latest;
+                String url = release.getString("apk_url");
+                String digest = release.optString("apk_digest");
+                File destination = new File(getCacheDir(), "Codex-Pocket-update.apk");
+                downloadUpdate(url, destination, digest);
+                return () -> {
+                    updateApk = destination;
+                    IosSheet sheet = new IosSheet(this, "Update ready");
+                    sheet.note(release.optString("tag_name") + " is ready to install.");
+                    sheet.row("Install update", null, false, this::installUpdate);
+                    sheet.row("View release notes", null, false, () -> {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(release.optString("html_url")))); }
+                        catch (Exception ignored) { notice("Could not open the release page."); }
+                    });
+                    sheet.show();
+                };
+            } finally {
+                connection.disconnect();
+            }
+        });
+    }
+
+    private void downloadUpdate(String url, File destination, String expectedDigest) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestProperty("User-Agent", "Codex-Pocket-Android");
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(60000);
+        try {
+            if (connection.getResponseCode() != 200) throw new IOException("Could not download the update.");
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream input = connection.getInputStream();
+                 OutputStream output = new FileOutputStream(destination)) {
+                byte[] buffer = new byte[32 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    digest.update(buffer, 0, count);
+                    output.write(buffer, 0, count);
+                }
+            }
+            if (destination.length() < 1024 * 1024) throw new IOException("Downloaded APK is incomplete.");
+            if (expectedDigest.startsWith("sha256:")) {
+                StringBuilder actual = new StringBuilder();
+                for (byte value : digest.digest()) actual.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
+                if (!expectedDigest.substring(7).equalsIgnoreCase(actual.toString())) {
+                    destination.delete();
+                    throw new IOException("Update checksum verification failed.");
+                }
+            } else {
+                destination.delete();
+                throw new IOException("This release has no SHA-256 checksum.");
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static int compareVersions(String left, String right) {
+        String[] a = left.split("[.-]");
+        String[] b = right.split("[.-]");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            int x = i < a.length ? numberPrefix(a[i]) : 0;
+            int y = i < b.length ? numberPrefix(b[i]) : 0;
+            if (x != y) return Integer.compare(x, y);
+        }
+        return 0;
+    }
+
+    private static int numberPrefix(String value) {
+        Matcher matcher = Pattern.compile("^\\d+").matcher(value);
+        return matcher.find() ? Integer.parseInt(matcher.group()) : 0;
+    }
+
+    private void installUpdate() {
+        if (updateApk == null || !updateApk.isFile()) {
+            notice("Download the update first.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            Intent settings = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getPackageName()));
+            startActivityForResult(settings, INSTALL_PERMISSION);
+            notice("Allow installs for Codex Pocket, then choose Install update again.");
+            return;
+        }
+        try {
+            PackageInstaller installer = getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            int sessionId = installer.createSession(params);
+            try (PackageInstaller.Session session = installer.openSession(sessionId);
+                 InputStream input = Files.newInputStream(updateApk.toPath());
+                 OutputStream output = session.openWrite("codex-pocket.apk", 0, updateApk.length())) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                session.fsync(output);
+                Intent callback = new Intent(this, UpdateInstallReceiver.class);
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                PendingIntent pending = PendingIntent.getBroadcast(this, sessionId, callback, flags);
+                session.commit(pending.getIntentSender());
+            }
+            notice("Confirm the Android install prompt to finish updating.");
+        } catch (Exception error) {
+            appendLog("Update install failed: " + error.getMessage() + "\n");
+            notice("Could not start installation. See Activity log.");
+        }
+    }
+
     private void chooseProject() {
         if (busy) {
             notice("Wait for the current response to finish first.");
@@ -1093,6 +1404,7 @@ public final class MainActivity extends Activity {
             return;
         }
         IosSheet sheet = new IosSheet(this, "Projects");
+        sheet.note("A project is a local folder. The agent can read and edit its files.");
         sheet.row(projectTitle(project), null, true, () -> {});
         File[] found = projects.listFiles(File::isDirectory);
         if (found != null) {
@@ -1101,7 +1413,8 @@ public final class MainActivity extends Activity {
                 if (!file.equals(project)) sheet.row(projectTitle(file), null, false, () -> openProject(file));
             }
         }
-        sheet.row("Import ZIP", null, false, this::selectImport);
+        sheet.row("New blank project", null, false, this::newProject);
+        sheet.row("Import project ZIP", "Open an existing project folder", false, this::selectImport);
         sheet.show();
     }
 

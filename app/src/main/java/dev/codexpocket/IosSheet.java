@@ -4,6 +4,7 @@ import static dev.codexpocket.IosStyle.*;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Gravity;
@@ -12,6 +13,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -92,6 +94,35 @@ final class IosSheet {
         });
         row.setFocusable(true);
         row.setSelected(selected);
+        add(row);
+    }
+
+    void iconRow(int icon, String title, String detail, Runnable onClick) {
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(context, 54));
+        row.setPadding(dp(context, 14), dp(context, 7), dp(context, 12), dp(context, 7));
+        row.setBackground(tap(context, 0x00000000, 0));
+        ImageView mark = new ImageView(context);
+        mark.setImageResource(icon);
+        mark.setImageTintList(ColorStateList.valueOf(BLUE));
+        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        row.addView(mark, new LinearLayout.LayoutParams(dp(context, 23), dp(context, 23)));
+        LinearLayout labels = new LinearLayout(context);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(context, 14), 0, 0, 0);
+        labels.addView(text(context, title, 16, TEXT, false));
+        if (detail != null && !detail.isEmpty()) {
+            TextView hint = text(context, detail, 12, SECONDARY, false);
+            hint.setPadding(0, dp(context, 2), 0, 0);
+            labels.addView(hint);
+        }
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setOnClickListener(view -> {
+            dialog.dismiss();
+            onClick.run();
+        });
+        row.setFocusable(true);
         add(row);
     }
 

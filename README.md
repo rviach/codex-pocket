@@ -4,8 +4,10 @@ An experimental ARM64 Android app with Codex CLI 0.175.0, Bash, and ripgrep.
 Projects and commands run on the phone. ChatGPT sign-in and model requests
 require internet access.
 
-- The back button in the header opens saved chats; tap the project name to switch projects.
-- The header menu switches Chat, Terminal, and Usage limits, and contains workspace actions.
+- The back button opens the main menu; swipe right from the left edge to open it, or swipe left from the right edge to close it.
+- **Chats** lists saved conversations. **Projects** switches between local folders; **New project** creates a blank folder.
+- **Import project ZIP** unpacks an existing project into the app's project list. **Export project ZIP** saves the current folder as an archive.
+- Chat, Terminal, Usage limits, and the update checker are in the main menu.
 - Use **+** in the composer to choose a model and reasoning effort, take or select photos,
   or browse files. The expanded prompt editor appears after a longer prompt is entered.
 - **Terminal** opens a local Bash session in a PTY. Use the keyboard or the extra
@@ -17,6 +19,9 @@ require internet access.
 - The composer can attach photos and files, open a full-screen photo preview,
   and expand into a larger editor for long prompts. Usage limits are available
   from the header menu.
+- The update checker reads public GitHub releases, verifies the APK SHA-256,
+  and starts Android's normal install confirmation. Allow installs for Codex
+  Pocket in Android settings when asked.
 
 Install updates over the previous version to keep the existing app data and sessions.
 Terminal programs run with the app's Android permissions.

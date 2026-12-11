@@ -2,6 +2,7 @@
     package="dev.codexpocket" android:versionCode="7" android:versionName="0.5.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:theme="@style/PocketTheme"
         android:label="Codex Pocket" android:icon="@drawable/ic_codex" android:usesCleartextTraffic="false"
         android:allowBackup="false" android:extractNativeLibs="true">
@@ -13,5 +14,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
     </application>
 </manifest>
