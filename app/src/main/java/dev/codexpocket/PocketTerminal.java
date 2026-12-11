@@ -27,6 +27,8 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         void startShell();
         void onCodexStart();
         void onCodexEnd();
+        void onAgentStart();
+        void onAgentEnd();
         void onTerminalError(String description);
     }
 
@@ -138,8 +140,8 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         dispose();
         session = next;
         view.attachSession(next);
-        launch.setText("Codex");
-        launch.setContentDescription("Interactive Codex options");
+        launch.setText("Agents");
+        launch.setContentDescription("Interactive agent options");
     }
 
     void dispose() {
@@ -242,11 +244,16 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
     @Override public void onTitleChanged(TerminalSession source) {
         if (source != session) return;
         String title = source.getTitle();
-        if (LocalRuntime.CODEX_START.equals(title) && !codexRunning) {
+        if (LocalRuntime.AGENT_START.equals(title) && !codexRunning) {
             codexRunning = true;
+            callbacks.onAgentStart();
+        } else if (LocalRuntime.CODEX_START.equals(title)) {
             callbacks.onCodexStart();
-        } else if (LocalRuntime.CODEX_END.equals(title) && codexRunning) {
+        } else if (LocalRuntime.CODEX_END.equals(title)) {
+            callbacks.onCodexEnd();
+        } else if (LocalRuntime.AGENT_END.equals(title) && codexRunning) {
             codexRunning = false;
+            callbacks.onAgentEnd();
             callbacks.onCodexEnd();
         }
     }
@@ -257,6 +264,7 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         launch.setContentDescription("Open Bash");
         if (codexRunning) {
             codexRunning = false;
+            callbacks.onAgentEnd();
             callbacks.onCodexEnd();
         }
     }

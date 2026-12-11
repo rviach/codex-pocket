@@ -21,6 +21,9 @@ PACKAGES = {
     "libiconv": ("libi/libiconv/libiconv_1.19.1_aarch64.deb", "a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1"),
     "ncurses": ("n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb", "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99"),
     "readline": ("r/readline/readline_8.3.6_aarch64.deb", "616cc73009bc0223f61caed8dd09455714455aa5ea5e180126e2f69c4c775136"),
+    "proot": ("p/proot/proot_5.1.107.105_aarch64.deb", "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439"),
+    "libandroid-shmem": ("liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb", "0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6"),
+    "libtalloc": ("libt/libtalloc/libtalloc_2.5.0_aarch64.deb", "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7"),
 }
 EXECUTABLES = {
     "codex": ("bin/codex", "libpocketcodex.so"),
@@ -64,6 +67,11 @@ def package(cache, lib, assets):
         for old, new in LIBRARY_NAMES.items():
             assert len(old) == len(new)
             data = data.replace(old.encode() + b"\0", new.encode() + b"\0")
+        if name == "libpocketproot.so":
+            old = b"libtalloc.so.2\0"
+            new = b"libtalloc.so\0\0\0"
+            assert len(old) == len(new) and data.count(old) == 1
+            data = data.replace(old, new)
         if name == EXECUTABLES["codex"][1]:
             old_host = b"codex-code-mode-host"
             assert len(old_host) == len(HOST_NAME) and data.count(old_host) == 3
@@ -80,8 +88,15 @@ def package(cache, lib, assets):
     stage("pcre2", "lib/libpcre2-8.so")
     stage("libandroid-support", "lib/libandroid-support.so")
     stage("libiconv", "lib/libiconv.so")
+    stage("proot", "bin/proot", "libpocketproot.so")
+    stage("proot", "libexec/proot/loader", "libpocketprootloader.so")
+    stage("libandroid-shmem", "lib/libandroid-shmem.so")
+    stage("libtalloc", "lib/libtalloc.so.2.5.0", "libtalloc.so")
     cert = cache / "ca-certificates" / PREFIX / "etc/tls/cert.pem"
     copyfile(cert, assets / "cert.pem")
+    licenses = Path(__file__).resolve().parent.parent / "third_party/proot"
+    for name in ("LICENSE-GPL-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-BSD-3-Clause.txt"):
+        copyfile(licenses / name, assets / ("proot-" + name))
     for notice in ("LICENSE", "NOTICE"):
         copyfile(cache / "codex" / PREFIX / "share/doc/codex" / notice, assets / f"codex-{notice}")
     copyfile(cache / "ncurses" / PREFIX / "share/terminfo/x/xterm-256color", assets / "xterm-256color")

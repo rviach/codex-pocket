@@ -48,6 +48,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -87,10 +88,15 @@ public final class MainActivity extends Activity {
     private Uri cameraOutputUri;
     private String model = "";
     private String effort = "";
+    private String agent = "Codex";
+    private String agentModel = "";
+    private String agentEffort = "";
+    private final List<String> openCodeModels = new ArrayList<>();
     private final List<ModelChoice> modelCatalog = new ArrayList<>();
     private final List<Attachment> attachments = new ArrayList<>();
     private volatile boolean stopped;
     private boolean busy;
+    private String activeAssistantLabel = "Codex";
     private boolean stoppable;
     private boolean terminal;
     private boolean usage;
@@ -125,6 +131,9 @@ public final class MainActivity extends Activity {
         preferences = getPreferences(MODE_PRIVATE);
         model = preferences.getString("model", "");
         effort = preferences.getString("effort", "");
+        agent = preferences.getString("agent", "Codex");
+        agentModel = preferences.getString("agent_model:" + agent, "");
+        agentEffort = preferences.getString("agent_effort:" + agent, "");
         showToolActivity = preferences.getBoolean("show_tool_activity", true);
         projects = new File(getFilesDir(), "projects");
         String initial = new File(projects, LEGACY_PROJECT).isDirectory() ? LEGACY_PROJECT : "My Project";
@@ -247,6 +256,8 @@ public final class MainActivity extends Activity {
                 updateSend();
             }
             @Override public void onCodexEnd() { syncTerminalHistory(); }
+            @Override public void onAgentStart() { idleStatus(); updateSend(); }
+            @Override public void onAgentEnd() { updateSend(); }
             @Override public void onTerminalError(String description) {
                 appendLog(description + "\n");
                 notice(description);
@@ -443,6 +454,11 @@ public final class MainActivity extends Activity {
             return;
         }
         if (terminalPane.isCodexRunning()) return;
+        if (!agent.equals("Codex") && !runtime.agentToolsInstalled()) {
+            notice("Install Claude Code and OpenCode from the main menu first.");
+            showAgentTools();
+            return;
+        }
         String input = editor.getText().toString().trim();
         if (input.isEmpty() && attachments.isEmpty()) return;
         List<Attachment> selectedAttachments = new ArrayList<>(attachments);
@@ -456,27 +472,34 @@ public final class MainActivity extends Activity {
         }
         if (input.isEmpty()) input = "Please inspect the attached file(s).";
         final String prompt = input;
+        String selectedAgent = agent;
         editor.setText("");
         attachments.clear();
         refreshAttachments();
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(editor.getWindowToken(), 0);
         message(true, display.toString(), true, selectedAttachments);
+        if (!selectedAgent.equals("Codex")) saveAgentMessage(true, display.toString(), selectedAttachments);
         appendLog("\n> " + prompt + "\n");
         File cwd = project;
-        String session = thread;
-        String selectedModel = model;
+        String session = agent.equals("Codex") ? thread : preferences.getString(agentSessionKey(), "");
+        String selectedModel = agent.equals("Codex") ? model : agentModel;
         String selectedEffort = effort;
+        String selectedAgentEffort = agentEffort;
+        activeAssistantLabel = selectedAgent;
         Set<String> items = new HashSet<>();
         run("Working…", true, () -> {
-            int exit = runtime.ask(cwd, session, selectedModel, selectedEffort, prompt,
-                imageFiles, otherFiles, line -> {
+            java.util.function.Consumer<String> receive = line -> {
                 JSONObject event = SessionHistory.parse(line);
                 onUi(() -> {
                     if (stopped) return;
                     if (event != null) handleEvent(event, items);
                     else if (!line.isEmpty()) appendLog(line + "\n");
                 });
-            });
+            };
+            int exit = selectedAgent.equals("Codex")
+                ? runtime.ask(cwd, session, selectedModel, selectedEffort, prompt, imageFiles, otherFiles, receive)
+                : runtime.askAgent(selectedAgent, cwd, session, selectedModel, selectedAgentEffort, prompt,
+                    mergeFiles(imageFiles, otherFiles), receive);
             if (exit == 0) return null;
             return () -> {
                 appendLog("[exit " + exit + "]\n");
@@ -487,6 +510,11 @@ public final class MainActivity extends Activity {
 
     private void handleEvent(JSONObject event, Set<String> items) {
         String type = event.optString("type");
+        if (type.equals("agent.session")) {
+            String id = event.optString("session_id");
+            if (!id.isEmpty()) preferences.edit().putString(agentSessionKey(), id).apply();
+            return;
+        }
         if (type.equals("tool.activity")) {
             addToolActivity(event.optJSONObject("item"));
             return;
@@ -523,7 +551,8 @@ public final class MainActivity extends Activity {
                 String reply = item.optString("text");
                 if (!reply.isEmpty()) {
                     message(false, reply, true);
-                    appendLog("\nCodex: " + reply + "\n");
+                    appendLog("\n" + activeAssistantLabel + ": " + reply + "\n");
+                    if (!activeAssistantLabel.equals("Codex")) saveAgentMessage(false, reply, new ArrayList<>());
                 }
             } else if (kind.equals("file_change")) {
                 JSONArray changes = item.optJSONArray("changes");
@@ -540,11 +569,17 @@ public final class MainActivity extends Activity {
     private void addToolActivity(JSONObject item) {
         if (!showToolActivity || item == null) return;
         JSONObject payload = item.optJSONObject("payload");
-        if (payload == null) return;
-        String kind = payload.optString("type");
+        boolean agentTool = payload == null && item.optString("type").equals("agentTool");
+        if (payload == null && !agentTool) return;
+        String kind = agentTool ? "agentTool" : payload.optString("type");
         String title;
         String detail;
-        if (kind.equals("commandExecution")) {
+        if (agentTool) {
+            title = item.optString("name", "Agent tool");
+            JSONObject input = item.optJSONObject("input");
+            JSONObject state = item.optJSONObject("state");
+            detail = input != null ? input.toString() : state != null ? state.toString() : "Tool activity";
+        } else if (kind.equals("commandExecution")) {
             title = "Terminal command";
             detail = payload.optString("command", "");
         } else if (kind.equals("mcpToolCall")) {
@@ -740,22 +775,35 @@ public final class MainActivity extends Activity {
 
     private void showTerminalOptions() {
         if (terminalPane.isCodexRunning() || busy) {
-            notice("Finish the current Codex turn first.");
+            notice("Finish the active agent first.");
             return;
         }
         IosSheet sheet = new IosSheet(this, "Terminal");
-        sheet.row("Open Codex", null, false, () -> launchInteractive(false));
-        sheet.row("Open with --yolo", null, false, () -> launchInteractive(true));
+        sheet.row("Open Codex", null, false, () -> launchInteractive("Codex", false));
+        sheet.row("Open with --yolo", null, false, () -> launchInteractive("Codex", true));
+        sheet.row("Open Claude Code", null, false, () -> launchInteractive("Claude Code", false));
+        sheet.row("Open OpenCode", null, false, () -> launchInteractive("OpenCode", false));
         sheet.show();
     }
 
-    private void launchInteractive(boolean yolo) {
+    private void launchInteractive(String provider, boolean yolo) {
         if (busy || !terminalPane.isOpen() || terminalPane.isCodexRunning()) return;
-        String command = "codex --cd=" + shellQuote(project.getAbsolutePath());
-        if (!model.isEmpty()) command += " --model=" + shellQuote(model);
-        if (!effort.isEmpty()) command += " -c " + shellQuote("model_reasoning_effort=\"" + effort + "\"");
-        if (yolo) command += " --yolo";
-        if (!thread.isEmpty()) command += " resume " + shellQuote(thread);
+        String command;
+        if (provider.equals("Codex")) {
+            command = "codex --cd=" + shellQuote(project.getAbsolutePath());
+            if (!model.isEmpty()) command += " --model=" + shellQuote(model);
+            if (!effort.isEmpty()) command += " -c " + shellQuote("model_reasoning_effort=\"" + effort + "\"");
+            if (yolo) command += " --yolo";
+            if (!thread.isEmpty()) command += " resume " + shellQuote(thread);
+        } else {
+            if (!runtime.agentToolsInstalled()) {
+                notice("Install Agent tools from the main menu first.");
+                showAgentTools();
+                return;
+            }
+            command = provider.equals("Claude Code") ? "claude" : "opencode";
+            if (provider.equals(agent) && !agentModel.isEmpty()) command += " --model " + shellQuote(agentModel);
+        }
         terminalPane.runLine(command);
     }
 
@@ -789,6 +837,10 @@ public final class MainActivity extends Activity {
     private void showModelSettings() {
         if (busy || terminalPane.isCodexRunning()) {
             showModelSheet("Wait until the current task finishes.");
+            return;
+        }
+        if (!agent.equals("Codex")) {
+            showAgentModelSettings();
             return;
         }
         if (!modelCatalog.isEmpty()) {
@@ -833,7 +885,12 @@ public final class MainActivity extends Activity {
     }
 
     private void showModelSheet(String note) {
-        IosSheet sheet = new IosSheet(this, "Model & effort");
+        IosSheet sheet = new IosSheet(this, "Agent & model");
+        sheet.note("AGENT");
+        for (String choice : new String[]{"Codex", "Claude Code", "OpenCode"}) {
+            sheet.row(choice, null, agent.equals(choice), () -> setAgent(choice));
+        }
+        sheet.note("MODEL");
         sheet.row("Automatic", null, model.isEmpty(), () -> setModel(""));
         for (ModelChoice choice : modelCatalog) {
             sheet.row(choice.name, choice.recommended ? "Default" : null, choice.id.equals(model),
@@ -864,9 +921,148 @@ public final class MainActivity extends Activity {
     }
 
     private String currentModelSummary() {
+        if (!agent.equals("Codex")) {
+            return agent + " · " + (agentModel.isEmpty() ? "Default model" : agentModel)
+                + (agent.equals("Claude Code") ? " · " + (agentEffort.isEmpty() ? "Default effort" : agentEffort) : "");
+        }
         String modelName = model.isEmpty() ? "Automatic" : model;
         for (ModelChoice choice : modelCatalog) if (choice.id.equals(model)) modelName = choice.name;
         return modelName + " · " + (effort.isEmpty() ? "Default effort" : effort);
+    }
+
+    private void showAgentModelSettings() {
+        IosSheet sheet = new IosSheet(this, "Agent & model");
+        sheet.note("AGENT");
+        for (String choice : new String[]{"Codex", "Claude Code", "OpenCode"}) {
+            sheet.row(choice, null, agent.equals(choice), () -> setAgent(choice));
+        }
+        sheet.note("MODEL");
+        if (agent.equals("Claude Code")) {
+            for (String choice : new String[]{"Default", "Sonnet", "Opus", "Haiku"}) {
+                String id = choice.equals("Default") ? "" : choice.toLowerCase(java.util.Locale.ROOT);
+                sheet.row(choice, null, agentModel.equals(id), () -> setAgentModel(id));
+            }
+            sheet.note("EFFORT");
+            for (String choice : new String[]{"Default", "Low", "Medium", "High", "Max"}) {
+                String id = choice.equals("Default") ? "" : choice.toLowerCase(java.util.Locale.ROOT);
+                sheet.row(choice, null, agentEffort.equals(id), () -> setAgentEffort(id));
+            }
+        } else if (agent.equals("OpenCode")) {
+            if (!runtime.agentToolsInstalled()) {
+                sheet.note("Install Agent tools before loading OpenCode models.");
+                sheet.row("Install Agent tools", null, false, this::showAgentTools);
+            } else if (openCodeModels.isEmpty()) {
+                sheet.row("Load model list", null, false, () -> loadOpenCodeModels());
+            } else {
+                sheet.row("Default", null, agentModel.isEmpty(), () -> setAgentModel(""));
+                for (String choice : openCodeModels) {
+                    sheet.row(choice, null, agentModel.equals(choice), () -> setAgentModel(choice));
+                }
+                sheet.row("Refresh model list", null, false, () -> {
+                    openCodeModels.clear();
+                    loadOpenCodeModels();
+                });
+            }
+        }
+        sheet.show();
+    }
+
+    private void loadOpenCodeModels() {
+        File cwd = project;
+        run("Loading OpenCode models…", false, () -> {
+            List<String> choices = runtime.agentModels(cwd);
+            return () -> {
+                openCodeModels.clear();
+                openCodeModels.addAll(choices);
+                showAgentModelSettings();
+            };
+        });
+    }
+
+    private void setAgent(String value) {
+        if (busy || terminalPane.isCodexRunning()) {
+            notice("Finish the active agent first.");
+            return;
+        }
+        agent = value;
+        preferences.edit().putString("agent", value).apply();
+        agentModel = preferences.getString("agent_model:" + agent, "");
+        agentEffort = preferences.getString("agent_effort:" + agent, "");
+        if (agent.equals("Codex")) {
+            openProject(project);
+            return;
+        }
+        restoreAgentHistory();
+        showModelSettings();
+    }
+
+    private void setAgentModel(String value) {
+        if (busy || terminalPane.isCodexRunning()) return;
+        agentModel = value;
+        preferences.edit().putString("agent_model:" + agent, value).apply();
+    }
+
+    private void setAgentEffort(String value) {
+        if (busy || terminalPane.isCodexRunning()) return;
+        agentEffort = value;
+        preferences.edit().putString("agent_effort:" + agent, value).apply();
+    }
+
+    private String agentSessionKey() {
+        return "agent_session:" + agent.replace(' ', '_') + ":" + project.getName();
+    }
+
+    private File agentHistoryFile() {
+        String key = agent.replaceAll("[^A-Za-z0-9_-]", "_") + "-" +
+            Integer.toHexString(project.getAbsolutePath().hashCode());
+        return new File(new File(runtime.home(), ".pocket-agent-chats"), key + ".jsonl");
+    }
+
+    private void saveAgentMessage(boolean user, String value, List<Attachment> files) {
+        try {
+            File history = agentHistoryFile();
+            Files.createDirectories(history.getParentFile().toPath());
+            JSONObject entry = new JSONObject().put("user", user).put("text", value);
+            JSONArray paths = new JSONArray();
+            for (Attachment attachment : files) paths.put(attachment.file.getAbsolutePath());
+            entry.put("files", paths);
+            Files.write(history.toPath(), (entry.toString() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception error) {
+            appendLog("Could not save chat history: " + error.getMessage() + "\n");
+        }
+    }
+
+    private void restoreAgentHistory() {
+        clearConversation();
+        File history = agentHistoryFile();
+        if (!history.isFile()) return;
+        try {
+            for (String line : Files.readAllLines(history.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                JSONObject entry = SessionHistory.parse(line);
+                if (entry == null) continue;
+                boolean user = entry.optBoolean("user");
+                String value = entry.optString("text");
+                List<Attachment> files = new ArrayList<>();
+                JSONArray paths = entry.optJSONArray("files");
+                for (int i = 0; paths != null && i < paths.length(); i++) {
+                    File file = new File(paths.optString(i));
+                    if (file.isFile()) files.add(new Attachment(file.getName(), file,
+                        file.getName().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(png|jpe?g|gif|webp|heic)$")));
+                }
+                message(user, value, false, files);
+                appendLog((user ? "\n> " : "\n" + agent + ": ") + value + "\n");
+            }
+            chatScroll.post(() -> chatScroll.scrollTo(0, chat.getHeight()));
+        } catch (IOException error) {
+            appendLog("Could not restore chat history: " + error.getMessage() + "\n");
+        }
+    }
+
+    private static List<File> mergeFiles(List<File> first, List<File> second) {
+        List<File> merged = new ArrayList<>(first);
+        merged.addAll(second);
+        return merged;
     }
 
     private void setModel(String id) {
@@ -920,6 +1116,11 @@ public final class MainActivity extends Activity {
         editor.setText("");
         idleStatus();
         clearConversation();
+        if (!agent.equals("Codex")) {
+            restoreAgentHistory();
+            if (terminal) ensureTerminal();
+            return;
+        }
         String desired = preferences.getString(threadKey(), null);
         if (terminal) startTerminalWhenIdle = true;
         if ("".equals(desired)) {
@@ -967,7 +1168,11 @@ public final class MainActivity extends Activity {
             notice("Wait for the current response to finish first.");
             return;
         }
-        setThread("");
+        if (agent.equals("Codex")) setThread("");
+        else {
+            preferences.edit().remove(agentSessionKey()).apply();
+            try { Files.deleteIfExists(agentHistoryFile().toPath()); } catch (IOException ignored) {}
+        }
         clearConversation();
         showMode(false, false);
     }
@@ -985,6 +1190,13 @@ public final class MainActivity extends Activity {
     private void chooseHistory() {
         if (busy) {
             notice("Wait for the current response to finish first.");
+            return;
+        }
+        if (!agent.equals("Codex")) {
+            IosSheet history = new IosSheet(this, "Chats");
+            history.row("Current " + agent + " chat", null, true, this::restoreAgentHistory);
+            history.row("New chat", null, false, this::newChat);
+            history.show();
             return;
         }
         File cwd = project;
@@ -1056,6 +1268,8 @@ public final class MainActivity extends Activity {
         menuGroup(items);
         menuRow(items, R.drawable.ic_tool, "Tool activity", showToolActivity ? "Shown" : "Hidden",
             this::toggleToolActivity);
+        menuRow(items, R.drawable.ic_tool, "Claude Code & OpenCode",
+            runtime.agentToolsInstalled() ? "Installed" : "Optional install", this::showAgentTools);
         menuRow(items, R.drawable.ic_files, "Import project ZIP", "Open an existing project folder", this::selectImport);
         menuRow(items, R.drawable.ic_files, "Export project ZIP", null, this::selectExport);
         menuRow(items, R.drawable.ic_update, "Check for updates", null, this::checkForUpdates);
@@ -1069,6 +1283,44 @@ public final class MainActivity extends Activity {
         menuLayer.setTranslationX(-dp(28));
         menuLayer.animate().alpha(1f).translationX(0).setDuration(190)
             .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    private void showAgentTools() {
+        IosSheet sheet = new IosSheet(this, "Claude Code & OpenCode");
+        if (runtime.agentToolsInstalled()) {
+            sheet.note("Use the terminal to sign in once. Both agents are also available in Chat.");
+            sheet.row("Open Claude Code", "Sign in or start a CLI session", false,
+                () -> openAgentInTerminal("claude"));
+            sheet.row("Open OpenCode", "Run opencode auth login", false,
+                () -> openAgentInTerminal("opencode auth login"));
+            sheet.note("Commands available in Terminal: claude · opencode");
+        } else {
+            sheet.note("Installs a small Alpine Linux environment and both arm64 agent CLIs. Download may be around 450 MB; allow about 500 MB of storage.");
+            sheet.row("Install Agent tools", "Claude Code + OpenCode", false, this::installAgentTools);
+        }
+        sheet.show();
+    }
+
+    private void installAgentTools() {
+        run("Installing agent tools…", false, () -> {
+            runtime.installAgentTools(line -> onUi(() -> appendLog(line + "\n")));
+            return () -> {
+                notice("Claude Code and OpenCode are installed. Sign in from Terminal, then choose either agent in Chat.");
+                showAgentTools();
+            };
+        });
+    }
+
+    private void openAgentInTerminal(String command) {
+        showMode(true, true);
+        terminalPane.postDelayed(new Runnable() {
+            int attempts;
+            @Override public void run() {
+                if (terminalPane.isOpen()) terminalPane.runLine(command);
+                else if (++attempts < 30) terminalPane.postDelayed(this, 250);
+                else notice("Could not open the terminal.");
+            }
+        }, 250);
     }
 
     private void hideMainMenu() {

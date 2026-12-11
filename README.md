@@ -8,6 +8,11 @@ require internet access.
 - **Chats** lists saved conversations. **Projects** switches between local folders; **New project** creates a blank folder.
 - **Import project ZIP** unpacks an existing project into the app's project list. **Export project ZIP** saves the current folder as an archive.
 - Chat, Terminal, Usage limits, and the update checker are in the main menu.
+- **Claude Code & OpenCode** can install an Alpine Linux runtime on demand.
+  The install downloads both ARM64 CLI packages (around 450 MB and up to 500 MB
+  of storage). Sign in by opening each CLI in Terminal; then select it under
+  **+ → Agent & model** to use it in Chat. Terminal commands are `claude` and
+  `opencode`.
 - Use **+** in the composer to choose a model and reasoning effort, take or select photos,
   or browse files. The expanded prompt editor appears after a longer prompt is entered.
 - **Terminal** opens a local Bash session in a PTY. Use the keyboard or the extra
@@ -40,6 +45,9 @@ Python 3.11 or newer, curl, dpkg-deb, and zip. The script reads
 
 - [Codex 0.175.0](https://github.com/openai/codex/tree/rust-v0.175.0)
 - [Termux component sources and licenses](https://github.com/termux/termux-app/tree/v0.118.3)
+- [Termux PRoot package](https://github.com/termux/termux-packages/tree/b4e0480b71e6144b00a32f9c1fbe5936636dfe5d/packages/proot)
+- [Alpine Linux ARM64 minirootfs](https://alpinelinux.org/downloads/)
+- Optional CLI packages: [Claude Code](https://www.npmjs.com/package/@anthropic-ai/claude-code) and [OpenCode](https://www.npmjs.com/package/opencode-ai); installed versions are pinned by the app.
 - [Termux package recipes, patches, and sources](https://github.com/termux/termux-packages/tree/b4e0480b71e6144b00a32f9c1fbe5936636dfe5d/packages)
 - `scripts/native-runtime.py` pins the package versions and SHA-256 checksums.
 
