@@ -43,10 +43,12 @@ final class SessionHistory {
 
     static final class Session {
         final String id;
+        final String cwd;
         private final Path file;
 
-        Session(String id, Path file) {
+        Session(String id, String cwd, Path file) {
             this.id = id;
+            this.cwd = cwd;
             this.file = file;
         }
 
@@ -115,16 +117,27 @@ final class SessionHistory {
     }
 
     static List<Session> list(File home, File project) throws IOException {
+        File cwd = project.getCanonicalFile();
+        List<Session> sessions = new ArrayList<>();
+        for (Session session : listAll(home)) {
+            try {
+                if (new File(session.cwd).getCanonicalFile().equals(cwd)) sessions.add(session);
+            } catch (IOException ignored) {}
+            if (sessions.size() >= 50) break;
+        }
+        return sessions;
+    }
+
+    static List<Session> listAll(File home) throws IOException {
         Path root = new File(home, ".codex/sessions").toPath();
         List<Session> sessions = new ArrayList<>();
         if (!Files.isDirectory(root)) return sessions;
-        File cwd = project.getCanonicalFile();
         try (Stream<Path> paths = Files.walk(root, 5)) {
             Iterator<Path> files = paths.filter(path -> Files.isRegularFile(path)
                 && path.getFileName().toString().endsWith(".jsonl"))
                 .sorted(Comparator.comparingLong((Path path) -> path.toFile().lastModified()).reversed())
                 .iterator();
-            while (files.hasNext() && sessions.size() < 50) {
+            while (files.hasNext() && sessions.size() < 1000) {
                 Path file = files.next();
                 try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                     JSONObject first = parse(reader.readLine());
@@ -133,8 +146,8 @@ final class SessionHistory {
                     if (meta == null) continue;
                     String id = meta.optString("id");
                     String path = meta.optString("cwd");
-                    if (validId(id) && !path.isEmpty() && new File(path).getCanonicalFile().equals(cwd)) {
-                        sessions.add(new Session(id, file));
+                    if (validId(id) && !path.isEmpty()) {
+                        sessions.add(new Session(id, path, file));
                     }
                 } catch (IOException ignored) {
                     // A rollout can disappear between enumeration and opening.

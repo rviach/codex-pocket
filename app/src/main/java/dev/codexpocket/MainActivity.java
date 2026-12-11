@@ -145,37 +145,59 @@ public final class MainActivity extends Activity {
         rootLayer = new FrameLayout(this) {
             private float touchX;
             private float touchY;
-            private boolean edge;
-            private boolean consumed;
+            private boolean swipeArmed;
+            private boolean swipeCaptured;
 
-            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            private boolean beginsInChat(MotionEvent event) {
+                if (chatScroll == null || chatScroll.getVisibility() != View.VISIBLE) return false;
+                int[] position = new int[2];
+                chatScroll.getLocationOnScreen(position);
+                float x = event.getRawX();
+                float y = event.getRawY();
+                return x >= position[0] && x <= position[0] + chatScroll.getWidth()
+                    && y >= position[1] && y <= position[1] + chatScroll.getHeight();
+            }
+
+            @Override public boolean onInterceptTouchEvent(MotionEvent event) {
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     touchX = event.getX();
                     touchY = event.getY();
-                    int edgeSize = dp(26);
-                    edge = menuShowing ? touchX > getWidth() - edgeSize : touchX < edgeSize;
-                    consumed = false;
-                } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && edge && !consumed) {
+                    int[] position = new int[2];
+                    getLocationOnScreen(position);
+                    float screenX = event.getRawX();
+                    boolean edge = menuShowing
+                        ? screenX > position[0] + getWidth() - dp(28)
+                        : screenX < position[0] + dp(28);
+                    swipeArmed = menuShowing || edge || beginsInChat(event);
+                    swipeCaptured = false;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && swipeCaptured) {
+                    return true;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && swipeArmed) {
                     float dx = event.getX() - touchX;
                     float dy = event.getY() - touchY;
-                    if (Math.abs(dx) > dp(80) && Math.abs(dx) > Math.abs(dy)) {
+                    if (Math.abs(dx) > dp(76) && Math.abs(dx) > Math.abs(dy) * 1.25f) {
                         if (!menuShowing && dx > 0) showMainMenu();
                         else if (menuShowing && dx < 0) hideMainMenu();
-                        consumed = true;
+                        swipeCaptured = true;
                         return true;
                     }
                 }
-                if (consumed) {
-                    if (event.getActionMasked() == MotionEvent.ACTION_UP
-                        || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                        consumed = false;
-                        edge = false;
-                    }
-                    return true;
-                }
                 if (event.getActionMasked() == MotionEvent.ACTION_UP
-                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) edge = false;
-                return super.dispatchTouchEvent(event);
+                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    swipeArmed = false;
+                    swipeCaptured = false;
+                }
+                return false;
+            }
+
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                if (!swipeCaptured) return super.onTouchEvent(event);
+                if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    swipeArmed = false;
+                    swipeCaptured = false;
+                }
+                return true;
             }
         };
         rootLayer.setBackgroundColor(BG);
@@ -570,8 +592,10 @@ public final class MainActivity extends Activity {
         if (!showToolActivity || item == null) return;
         JSONObject payload = item.optJSONObject("payload");
         boolean agentTool = payload == null && item.optString("type").equals("agentTool");
-        if (payload == null && !agentTool) return;
+        if (payload == null && !agentTool) payload = item;
         String kind = agentTool ? "agentTool" : payload.optString("type");
+        kind = kind.replace("command_execution", "commandExecution")
+            .replace("file_change", "fileChange").replace("mcp_tool_call", "mcpToolCall");
         String title;
         String detail;
         if (agentTool) {
@@ -620,6 +644,7 @@ public final class MainActivity extends Activity {
     private void showToolDetails(String title, JSONObject item) {
         IosSheet sheet = new IosSheet(this, title);
         JSONObject payload = item.optJSONObject("payload");
+        if (payload == null) payload = item;
         StringBuilder details = new StringBuilder();
         if (payload != null) {
             details.append(payload.optString("type").replaceAll("([a-z])([A-Z])", "$1 $2"));
@@ -1022,7 +1047,8 @@ public final class MainActivity extends Activity {
         try {
             File history = agentHistoryFile();
             Files.createDirectories(history.getParentFile().toPath());
-            JSONObject entry = new JSONObject().put("user", user).put("text", value);
+            JSONObject entry = new JSONObject().put("user", user).put("text", value)
+                .put("agent", agent).put("project", project.getAbsolutePath());
             JSONArray paths = new JSONArray();
             for (Attachment attachment : files) paths.put(attachment.file.getAbsolutePath());
             entry.put("files", paths);
@@ -1194,6 +1220,8 @@ public final class MainActivity extends Activity {
         }
         if (!agent.equals("Codex")) {
             IosSheet history = new IosSheet(this, "Chats");
+            history.row("Search this chat", null, false, () -> searchChatHistory(false));
+            history.row("Search all chats", null, false, () -> searchChatHistory(true));
             history.row("Current " + agent + " chat", null, true, this::restoreAgentHistory);
             history.row("New chat", null, false, this::newChat);
             history.show();
@@ -1206,6 +1234,8 @@ public final class MainActivity extends Activity {
             for (SessionHistory.Session item : sessions) labels.add(item.label());
             return () -> {
                 IosSheet sheet = new IosSheet(this, "Chats");
+                sheet.row("Search this chat", null, false, () -> searchChatHistory(false));
+                sheet.row("Search all chats", null, false, () -> searchChatHistory(true));
                 sheet.row("New chat", null, false, this::newChat);
                 if (sessions.isEmpty()) sheet.note("No saved chats");
                 for (int i = 0; i < sessions.size(); i++) {
@@ -1222,6 +1252,130 @@ public final class MainActivity extends Activity {
                 sheet.show();
             };
         });
+    }
+
+    private void searchChatHistory(boolean global) {
+        IosSheet sheet = new IosSheet(this, global ? "Search all chats" : "Search this chat");
+        EditText query = new EditText(this);
+        query.setSingleLine(true);
+        query.setTextColor(TEXT);
+        query.setHintTextColor(MUTED);
+        query.setHint("Search messages");
+        query.setTextSize(16);
+        query.setPadding(dp(14), dp(12), dp(14), dp(12));
+        query.setBackground(panel(0xff202127, 12, 0));
+        sheet.add(query);
+        sheet.row("Search", null, false, () -> runChatSearch(query.getText().toString(), global));
+        sheet.show();
+        query.post(() -> {
+            query.requestFocus();
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .showSoftInput(query, InputMethodManager.SHOW_IMPLICIT);
+        });
+    }
+
+    private void runChatSearch(String rawQuery, boolean global) {
+        String needle = rawQuery == null ? "" : rawQuery.trim().toLowerCase(java.util.Locale.ROOT);
+        if (needle.isEmpty()) { notice("Enter a search phrase."); return; }
+        run("Searching chats…", false, () -> {
+            List<SessionHistory.Session> sessions;
+            if (global) sessions = SessionHistory.listAll(runtime.home());
+            else sessions = agent.equals("Codex")
+                ? SessionHistory.list(runtime.home(), project) : new ArrayList<>();
+            List<ChatSearchHit> hits = new ArrayList<>();
+            for (SessionHistory.Session session : sessions) {
+                String snippet = null;
+                for (SessionHistory.Message message : session.messages()) {
+                    if (message.text.toLowerCase(java.util.Locale.ROOT).contains(needle)) {
+                        snippet = message.text.replace('\n', ' ').trim();
+                        break;
+                    }
+                }
+                if (snippet != null) hits.add(new ChatSearchHit(session, snippet));
+                if (hits.size() >= 100) break;
+            }
+            File agentChats = new File(runtime.home(), ".pocket-agent-chats");
+            if (global || !agent.equals("Codex")) {
+                File[] files = global ? agentChats.listFiles((dir, name) -> name.endsWith(".jsonl"))
+                    : new File[] { agentHistoryFile() };
+                if (files != null) for (File file : files) {
+                    if (!file.isFile()) continue;
+                    String chatAgent = agent;
+                    String chatProject = project.getAbsolutePath();
+                    for (String line : Files.readAllLines(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                        JSONObject entry = SessionHistory.parse(line);
+                        if (entry == null) continue;
+                        chatAgent = entry.optString("agent", chatAgent);
+                        chatProject = entry.optString("project", chatProject);
+                        String text = entry.optString("text");
+                        if (!text.toLowerCase(java.util.Locale.ROOT).contains(needle)) continue;
+                        hits.add(new ChatSearchHit(file, chatAgent, chatProject, text));
+                        break;
+                    }
+                    if (hits.size() >= 100) break;
+                }
+            }
+            return () -> {
+                IosSheet results = new IosSheet(this, "Search results");
+                if (hits.isEmpty()) results.note("No matching messages.");
+                for (ChatSearchHit hit : hits) {
+                    String preview = hit.snippet.length() > 130 ? hit.snippet.substring(0, 127) + "…" : hit.snippet;
+                    if (hit.session == null) {
+                        String title = hit.snippet.replace('\n', ' ');
+                        if (title.length() > 48) title = title.substring(0, 45) + "…";
+                        String savedTitle = title;
+                        results.row(savedTitle, hit.agent + " · " + projectTitle(new File(hit.project)) + "\n" + preview,
+                            false, () -> {
+                                File target = new File(hit.project);
+                                if (!target.equals(project)) openProject(target);
+                                setAgent(hit.agent);
+                                restoreAgentHistory();
+                            });
+                        continue;
+                    }
+                    results.row(hit.session.label(), projectTitle(new File(hit.session.cwd)) + " · "
+                        + chatDate(hit.session.updated()) + "\n" + preview, false, () -> {
+                            File target = new File(hit.session.cwd);
+                            if (!target.equals(project)) {
+                                preferences.edit().putString("project", target.getName())
+                                    .putString("thread:" + target.getName(), hit.session.id).putString("agent", "Codex").apply();
+                                agent = "Codex";
+                                openProject(target);
+                                return;
+                            }
+                            agent = "Codex";
+                            setThread(hit.session.id);
+                            run("Opening chat…", false, () -> {
+                                List<SessionHistory.Message> messages = hit.session.messages();
+                                return () -> { restore(hit.session.id, messages); showMode(false, true); };
+                            });
+                        });
+                }
+                results.show();
+            };
+        });
+    }
+
+    private static final class ChatSearchHit {
+        final SessionHistory.Session session;
+        final File historyFile;
+        final String agent;
+        final String project;
+        final String snippet;
+        ChatSearchHit(SessionHistory.Session session, String snippet) {
+            this.session = session;
+            this.historyFile = null;
+            this.agent = "Codex";
+            this.project = session.cwd;
+            this.snippet = snippet;
+        }
+        ChatSearchHit(File historyFile, String agent, String project, String snippet) {
+            this.session = null;
+            this.historyFile = historyFile;
+            this.agent = agent;
+            this.project = project;
+            this.snippet = snippet;
+        }
     }
 
     private String chatDate(long time) {
@@ -1625,14 +1779,17 @@ public final class MainActivity extends Activity {
         try {
             PackageInstaller installer = getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            params.setSize(updateApk.length());
             int sessionId = installer.createSession(params);
-            try (PackageInstaller.Session session = installer.openSession(sessionId);
-                 InputStream input = Files.newInputStream(updateApk.toPath());
-                 OutputStream output = session.openWrite("codex-pocket.apk", 0, updateApk.length())) {
-                byte[] buffer = new byte[64 * 1024];
-                int count;
-                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
-                session.fsync(output);
+            try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+                try (InputStream input = Files.newInputStream(updateApk.toPath());
+                     OutputStream output = session.openWrite("codex-pocket.apk", 0, updateApk.length())) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    session.fsync(output);
+                }
                 Intent callback = new Intent(this, UpdateInstallReceiver.class);
                 int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                 if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
@@ -1851,6 +2008,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == INSTALL_PERMISSION) {
+            if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) {
+                installUpdate();
+            } else {
+                notice("Allow installs for Codex Pocket to update.");
+            }
+            return;
+        }
         if (result != RESULT_OK) {
             if (request == TAKE_PHOTO && cameraOutputUri != null) getContentResolver().delete(cameraOutputUri, null, null);
             cameraOutputUri = null;

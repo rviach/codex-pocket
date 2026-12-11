@@ -474,9 +474,10 @@ final class LocalRuntime {
                 } else if (method.equals("item/completed")) {
                     JSONObject item = params.optJSONObject("item");
                     JSONObject payload = item == null ? null : item.optJSONObject("payload");
-                    String kind = payload == null ? "" : payload.optString("type");
+                    String kind = payload == null ? (item == null ? "" : item.optString("type")) : payload.optString("type");
                     if (!kind.isEmpty() && !kind.equals("agentMessage") && !kind.equals("userMessage")
-                        && !kind.equals("reasoning")) {
+                        && !kind.equals("reasoning") && !kind.equals("agent_message")
+                        && !kind.equals("user_message")) {
                         line.accept(new JSONObject().put("type", "tool.activity")
                             .put("item", item).toString());
                     }
