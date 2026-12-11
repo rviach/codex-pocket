@@ -1,12 +1,10 @@
 name: Publish signed APK
 on:
   push:
-    branches: [apk-staging-v0.5.1]
+    branches: [apk-staging-v0.5.2]
     paths: [.github/workflows/publish-apk.yml, release-input/Codex-Pocket.apk.sha256]
-
 permissions:
   contents: write
-
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -21,5 +19,4 @@ jobs:
         run: |
           cat Codex-Pocket.apk.part-* > Codex-Pocket.apk
           sha256sum -c Codex-Pocket.apk.sha256
-          gh release edit v0.5.1 --repo "$GITHUB_REPOSITORY" --notes-file release-notes-v0.5.1.md
-          gh release upload v0.5.1 Codex-Pocket-source-v0.5.1.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create v0.5.2 Codex-Pocket.apk Codex-Pocket-source-v0.5.2.zip --repo "$GITHUB_REPOSITORY" --title "Codex Pocket 0.5.2" --notes-file release-notes-v0.5.2.md
