@@ -17,7 +17,6 @@ import android.content.res.ColorStateList;
 import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -82,8 +81,8 @@ public final class MainActivity extends Activity {
     private static final int TAKE_PHOTO = 14;
     private static final int INSTALL_PERMISSION = 15;
     private static final int NOTIFICATION_PERMISSION = 16;
-    private static final int BG = BACKGROUND;
-    private static final int MUTED = SECONDARY;
+    private static int BG = BACKGROUND;
+    private static int MUTED = SECONDARY;
 
     private static final int LOG_LIMIT = 85_000;
     private static final String LEGACY_PROJECT = "Мій проєкт";
@@ -102,6 +101,7 @@ public final class MainActivity extends Activity {
     private Uri cameraOutputUri;
     private String model = "";
     private String effort = "";
+    private String appearanceMode = "system";
     private String agent = "Codex";
     private String agentModel = "";
     private String agentEffort = "";
@@ -218,6 +218,10 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         runtime = new LocalRuntime(this);
         preferences = getPreferences(MODE_PRIVATE);
+        appearanceMode = preferences.getString("appearance", "system");
+        IosStyle.useDarkPalette(appearanceIsDark(appearanceMode));
+        BG = BACKGROUND;
+        MUTED = SECONDARY;
         voiceInput = new VoiceInputController(this, preferences, this::notice);
         model = preferences.getString("model", "");
         effort = preferences.getString("effort", "");
@@ -231,8 +235,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = column();
         mainPage = page;
         page.setBackgroundColor(BG);
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+        applyWindowAppearance();
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         rootLayer = new FrameLayout(this) {
             private float touchX;
@@ -336,6 +340,44 @@ public final class MainActivity extends Activity {
         if (intent.getBooleanExtra(ProviderInstallService.EXTRA_OPEN_PROVIDERS, false)) {
             if (!providersShowing || !providerPageName.isEmpty()) showProviderManager();
         }
+    }
+
+    private boolean appearanceIsDark(String mode) {
+        return Appearance.isDark(this, mode);
+    }
+
+    private String appearanceLabel() {
+        if ("light".equals(appearanceMode)) return "Light";
+        if ("dark".equals(appearanceMode)) return "Dark";
+        return "System";
+    }
+
+    private void applyWindowAppearance() {
+        Appearance.applyWindow(this, BG, appearanceIsDark(appearanceMode));
+    }
+
+    private void changeAppearance(String mode) {
+        if (mode.equals(appearanceMode)) {
+            showMoreMenu();
+            return;
+        }
+        int[] oldPalette = IosStyle.snapshot();
+        appearanceMode = mode;
+        preferences.edit().putString("appearance", mode).apply();
+        IosStyle.useDarkPalette(appearanceIsDark(mode));
+        int[] newPalette = IosStyle.snapshot();
+        BG = BACKGROUND;
+        MUTED = SECONDARY;
+        if (rootLayer != null) {
+            rootLayer.animate().cancel();
+            rootLayer.setAlpha(.94f);
+            Appearance.recolor(rootLayer, oldPalette, newPalette);
+            if (terminalPane != null) terminalPane.applyTheme();
+            rootLayer.animate().alpha(1f).setDuration(170).start();
+        }
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+        applyWindowAppearance();
+        showMoreMenu();
     }
 
     @Override protected void onStart() {
@@ -850,7 +892,7 @@ public final class MainActivity extends Activity {
         group.setGravity(Gravity.START);
         LinearLayout card = column();
         card.setPadding(dp(12), dp(9), dp(12), dp(9));
-        card.setBackground(panel(0xff15171d, 14, 0));
+        card.setBackground(panel(SURFACE, 14, 0));
         TextView heading = text("◆  " + title, 13, BLUE, true);
         card.addView(heading);
         if (!detail.isEmpty()) {
@@ -917,6 +959,10 @@ public final class MainActivity extends Activity {
         bubble.addView(body, new LinearLayout.LayoutParams(-2, -2));
         if (user) {
             LinearLayout previews = row();
+            List<File> photoFiles = new ArrayList<>();
+            for (Attachment attachment : attachments) {
+                if (attachment.image && attachment.file.isFile()) photoFiles.add(attachment.file);
+            }
             for (Attachment attachment : attachments) {
                 if (!attachment.image) continue;
                 Bitmap preview = decodeImage(attachment.file, 360);
@@ -927,7 +973,8 @@ public final class MainActivity extends Activity {
                 image.setBackground(panel(ELEVATED, 13, 0));
                 image.setClipToOutline(true);
                 image.setContentDescription("View " + attachment.name);
-                image.setOnClickListener(view -> showPhotoViewer(attachment.file, attachment.name));
+                int photoIndex = photoFiles.indexOf(attachment.file);
+                image.setOnClickListener(view -> PhotoViewerDialog.show(this, photoFiles, photoIndex));
                 LinearLayout.LayoutParams imageParams = size(100, 100);
                 imageParams.rightMargin = dp(7);
                 previews.addView(image, imageParams);
@@ -949,52 +996,7 @@ public final class MainActivity extends Activity {
     }
 
     private Bitmap decodeImage(File file, int maxSide) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-        int sample = 1;
-        while (Math.max(bounds.outWidth / sample, bounds.outHeight / sample) > maxSide) sample *= 2;
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = sample;
-        return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
-    }
-
-    private void showPhotoViewer(File file, String name) {
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(0xff000000);
-        Bitmap bitmap = decodeImage(file, 2200);
-        if (bitmap == null) {
-            notice("Could not open this photo.");
-            return;
-        }
-        ImageView image = new ImageView(this);
-        image.setImageBitmap(bitmap);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        frame.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        TextView close = button("×", "Close photo", 0x99000000, TEXT, dialog::dismiss);
-        close.setTextSize(28);
-        close.setBackground(tap(this, 0x99000000, 24));
-        FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END);
-        closeParams.setMargins(0, dp(18), dp(14), 0);
-        frame.addView(close, closeParams);
-        TextView label = text(name, 14, TEXT, false);
-        label.setBackground(panel(0x99000000, 15, 0));
-        label.setPadding(dp(12), dp(9), dp(12), dp(9));
-        FrameLayout.LayoutParams labelParams = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        labelParams.bottomMargin = dp(28);
-        frame.addView(label, labelParams);
-        dialog.setContentView(frame);
-        dialog.show();
-        android.view.Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xff000000));
-            window.setLayout(-1, -1);
-            window.setStatusBarColor(0xff000000);
-            window.setNavigationBarColor(0xff000000);
-        }
+        return PhotoViewerDialog.decode(file, maxSide);
     }
 
     private void appendLog(String value) {
@@ -2013,7 +2015,7 @@ public final class MainActivity extends Activity {
         pcSessionMessageBodies.clear();
         pcSessionMessageRows.clear();
         pcSessionMatches.clear();
-        for (RemotePcMessage message : messages) addRemotePcMessage(message);
+        for (RemotePcMessage message : messages) addRemotePcMessage(message, session.provider);
         if (messages.isEmpty()) {
             TextView empty = text("No messages in this session", 14, MUTED, false);
             empty.setGravity(Gravity.CENTER);
@@ -2027,7 +2029,11 @@ public final class MainActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable value) {}
         });
-        updatePcSessionFind(searchQuery, !searchQuery.isEmpty());
+        if (searchQuery == null || searchQuery.trim().isEmpty()) {
+            pcSessionScroll.post(() -> pcSessionScroll.fullScroll(View.FOCUS_DOWN));
+        } else {
+            updatePcSessionFind(searchQuery, true);
+        }
     }
 
     private void sendRemotePcMessage(String address, RemotePcSession session, String searchQuery,
@@ -2162,9 +2168,14 @@ public final class MainActivity extends Activity {
         refreshRemoteAttachments();
     }
 
-    private void addRemotePcMessage(RemotePcMessage message) {
+    private void addRemotePcMessage(RemotePcMessage message, String provider) {
         LinearLayout group = row();
         group.setGravity(message.user ? Gravity.END : Gravity.START);
+        LinearLayout stack = column();
+        stack.setGravity(message.user ? Gravity.END : Gravity.START);
+        TextView sender = text(message.user ? "You" : provider, 12, MUTED, true);
+        sender.setPadding(dp(9), 0, dp(9), dp(5));
+        stack.addView(sender, new LinearLayout.LayoutParams(-2, -2));
         TextView body = text("", 16, TEXT, false);
         body.setText(ChatText.format(message.text));
         body.setTextIsSelectable(true);
@@ -2175,10 +2186,11 @@ public final class MainActivity extends Activity {
         bubble.setPadding(dp(13), dp(9), dp(13), dp(9));
         bubble.setBackground(panel(message.user ? BUBBLE : SURFACE, 19, 0));
         bubble.addView(body, new LinearLayout.LayoutParams(-2, -2));
-        group.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
+        stack.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(8);
-        pcSessionMessagesContainer.addView(group, params);
+        group.addView(stack, params);
+        pcSessionMessagesContainer.addView(group, new LinearLayout.LayoutParams(-1, -2));
         pcSessionMessageBodies.add(body);
         pcSessionMessageRows.add(group);
     }
@@ -2339,7 +2351,7 @@ public final class MainActivity extends Activity {
         query.setHint("Search messages");
         query.setTextSize(16);
         query.setPadding(dp(14), dp(12), dp(14), dp(12));
-        query.setBackground(panel(0xff202127, 12, 0));
+        query.setBackground(panel(SURFACE, 12, 0));
         sheet.add(query);
         sheet.row("Search", null, false, () -> runChatSearch(query.getText().toString(), global));
         sheet.show();
@@ -2546,6 +2558,7 @@ public final class MainActivity extends Activity {
             menuRow(items, R.drawable.ic_menu, "More", null, this::showMoreMenu, false);
         } else {
             menuGroup(items);
+            menuRow(items, R.drawable.ic_theme, "Appearance", appearanceLabel(), this::showAppearancePicker);
             menuRow(items, R.drawable.ic_tool, "Tool activity", null, this::toggleToolActivity);
             menuRow(items, R.drawable.ic_files, "Restore project from ZIP", null, this::selectImport);
             menuRow(items, R.drawable.ic_files, "Back up project", null, this::selectExport);
@@ -2561,6 +2574,15 @@ public final class MainActivity extends Activity {
             menuLayer.animate().alpha(1f).translationX(0).setDuration(175)
                 .setInterpolator(new DecelerateInterpolator()).start();
         }
+    }
+
+    private void showAppearancePicker() {
+        IosSheet sheet = new IosSheet(this, "Appearance");
+        sheet.row("System", "Follow device setting", "system".equals(appearanceMode),
+            () -> changeAppearance("system"));
+        sheet.row("Light", null, "light".equals(appearanceMode), () -> changeAppearance("light"));
+        sheet.row("Dark", null, "dark".equals(appearanceMode), () -> changeAppearance("dark"));
+        sheet.show();
     }
 
     private void showProviderManager() {
@@ -3874,7 +3896,9 @@ public final class MainActivity extends Activity {
 
     private GradientDrawable panel(int color, int radius, int border) {
         GradientDrawable shape = IosStyle.panel(this, color, radius);
-        if (border != 0) shape.setStroke(1, border);
+        if (border != 0 && shape instanceof IosStyle.PaletteShape) {
+            ((IosStyle.PaletteShape) shape).setPaletteStroke(1, border);
+        }
         return shape;
     }
 

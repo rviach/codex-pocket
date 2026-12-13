@@ -318,6 +318,16 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         emulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_CURSOR] = BLUE;
     }
 
+    void applyTheme() {
+        setBackgroundColor(BACKGROUND);
+        view.setBackgroundColor(BACKGROUND);
+        extraKeys.setBackgroundColor(BACKGROUND);
+        keysToggle.setBackground(tap(getContext(), extraKeys.getVisibility() == VISIBLE
+            ? ELEVATED : BACKGROUND, 10));
+        onEmulatorSet();
+        view.onScreenUpdated();
+    }
+
     @Override public void onTextChanged(TerminalSession source) {
         if (source != session) return;
         view.onScreenUpdated();

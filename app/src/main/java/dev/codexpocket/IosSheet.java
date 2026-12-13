@@ -33,7 +33,7 @@ final class IosSheet {
         card.setBackground(panel(context, SURFACE, 26));
 
         View handle = new View(context);
-        handle.setBackground(panel(context, 0xff64646a, 4));
+        handle.setBackground(panel(context, HANDLE, 4));
         LinearLayout.LayoutParams grip = new LinearLayout.LayoutParams(dp(context, 36), dp(context, 5));
         grip.gravity = Gravity.CENTER_HORIZONTAL;
         card.addView(handle, grip);
@@ -164,6 +164,9 @@ final class IosSheet {
         window.setGravity(Gravity.BOTTOM);
         window.setDimAmount(.52f);
         window.setNavigationBarColor(SURFACE);
+        window.setStatusBarColor(BACKGROUND);
+        window.getDecorView().setSystemUiVisibility(DARK ? 0
+            : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         card.setTranslationY(dp(context, 26));
