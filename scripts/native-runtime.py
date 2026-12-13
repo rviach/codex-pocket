@@ -11,7 +11,6 @@ from zipfile import ZipFile
 REPO = "https://packages.termux.dev/apt/termux-main/pool/main/"
 PREFIX = Path("data/data/com.termux/files/usr")
 PACKAGES = {
-    "codex": ("c/codex/codex_0.175.0_aarch64.deb", "5d388665401d4bb5aefe5a0d31bb616951cdf8125b548641976073bcb2ac9835"),
     "openssl": ("o/openssl/openssl_1:3.6.5_aarch64.deb", "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"),
     "ca-certificates": ("c/ca-certificates/ca-certificates_1:2026.12.03_all.deb", "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"),
     "pcre2": ("p/pcre2/pcre2_10.49_aarch64.deb", "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724"),
@@ -26,7 +25,6 @@ PACKAGES = {
     "libtalloc": ("libt/libtalloc/libtalloc_2.5.0_aarch64.deb", "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7"),
 }
 EXECUTABLES = {
-    "codex": ("bin/codex", "libpocketcodex.so"),
     "bash": ("bin/bash", "libpocketbash.so"),
     "ripgrep": ("bin/rg", "libpocketrg.so"),
 }
@@ -38,7 +36,6 @@ LIBRARY_NAMES = {
     "libreadline.so.8": "libreadline8x.so",
     "libncursesw.so.6": "libncursesw6x.so",
 }
-HOST_NAME = "libcodexmodehost_.so"
 PTY_APK = "termux-terminal-v0.118.3.apk"
 PTY_URL = ("https://github.com/termux/termux-app/releases/download/v0.118.3/"
            "termux-app_v0.118.3%2Bgithub-debug_arm64-v8a.apk")
@@ -72,15 +69,10 @@ def package(cache, lib, assets):
             new = b"libtalloc.so\0\0\0"
             assert len(old) == len(new) and data.count(old) == 1
             data = data.replace(old, new)
-        if name == EXECUTABLES["codex"][1]:
-            old_host = b"codex-code-mode-host"
-            assert len(old_host) == len(HOST_NAME) and data.count(old_host) == 3
-            data = data.replace(old_host, HOST_NAME.encode())
         destination.write_bytes(data)
 
     for pkg, (path, name) in EXECUTABLES.items():
         stage(pkg, path, name)
-    stage("codex", "bin/codex-code-mode-host", HOST_NAME)
     stage("openssl", "lib/libssl.so.3", LIBRARY_NAMES["libssl.so.3"])
     stage("openssl", "lib/libcrypto.so.3", LIBRARY_NAMES["libcrypto.so.3"])
     stage("readline", "lib/libreadline.so.8.3", LIBRARY_NAMES["libreadline.so.8"])
@@ -98,7 +90,8 @@ def package(cache, lib, assets):
     for name in ("LICENSE-GPL-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-BSD-3-Clause.txt"):
         copyfile(licenses / name, assets / ("proot-" + name))
     for notice in ("LICENSE", "NOTICE"):
-        copyfile(cache / "codex" / PREFIX / "share/doc/codex" / notice, assets / f"codex-{notice}")
+        copyfile(Path(__file__).resolve().parent.parent / "app/src/main/assets" / f"codex-{notice}",
+                 assets / f"codex-{notice}")
     copyfile(cache / "ncurses" / PREFIX / "share/terminfo/x/xterm-256color", assets / "xterm-256color")
 
 

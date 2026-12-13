@@ -188,6 +188,12 @@ public final class TerminalBuffer {
         return mLines[externalToInternalRow(row)].mLineWrap;
     }
 
+    /** Return the UTF-16 text offset at a terminal column, including spaces before it. */
+    public int getTextIndexAtColumn(int row, int column) {
+        if (column < 0 || column > mColumns) throw new IllegalArgumentException("column=" + column);
+        return mLines[externalToInternalRow(row)].findStartOfColumn(column);
+    }
+
     public void clearLineWrap(int row) {
         mLines[externalToInternalRow(row)].mLineWrap = false;
     }

@@ -14,21 +14,28 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.terminal.TextStyle;
 import com.termux.view.TerminalView;
 import com.termux.view.TerminalViewClient;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class PocketTerminal extends LinearLayout implements TerminalViewClient, TerminalSessionClient {
+    private static final Pattern TERMINAL_URL = Pattern.compile("(?i)https?://[^\\s<>\"'`]+");
+
     interface Callbacks {
         void launchMenu();
         void startShell();
+        void openTerminalUrl(String url);
         void onCodexStart();
         void onCodexEnd();
         void onAgentStart();
         void onAgentEnd();
+        void onTerminalText(String transcript);
         void onTerminalError(String description);
     }
 
@@ -37,6 +44,8 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
     private final TextView ctrlKey;
     private final TextView altKey;
     private final TextView launch;
+    private final TextView keysToggle;
+    private final HorizontalScrollView extraKeys;
     private TerminalSession session;
     private boolean control;
     private boolean alt;
@@ -49,20 +58,13 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         setOrientation(VERTICAL);
         setBackgroundColor(BACKGROUND);
 
-        LinearLayout top = new LinearLayout(context);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(context, 12), 0, dp(context, 12), 0);
         launch = action(context, "Open shell", "Open Bash", BLUE, () -> {
             if (isOpen()) callbacks.launchMenu();
             else callbacks.startShell();
         });
-        top.addView(launch, new LayoutParams(-2, dp(context, 42)));
-        top.addView(new android.view.View(context), new LayoutParams(0, 1, 1));
-        top.addView(action(context, "Paste", "Paste into terminal", BLUE, this::paste),
-            new LayoutParams(-2, dp(context, 42)));
-        top.addView(action(context, "⌨", "Show keyboard", BLUE, this::keyboard),
-            new LayoutParams(dp(context, 48), dp(context, 42)));
-        addView(top);
+        keysToggle = action(context, "Keys", "Show or hide terminal keys", BLUE, this::toggleExtraKeys);
+        keysToggle.setBackground(tap(context, ELEVATED, 10));
+        TextView keyboardButton = action(context, "⌨", "Show keyboard", BLUE, this::keyboard);
 
         view = new TerminalView(context, null) {
             @Override public void updateSize() {
@@ -82,17 +84,16 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         view.setFocusableInTouchMode(true);
         view.setBackgroundColor(BACKGROUND);
         applyFont();
-        LayoutParams display = new LayoutParams(-1, 0, 1);
-        display.setMargins(dp(context, 10), dp(context, 4), dp(context, 10), 0);
-        addView(view, display);
+        addView(view, new LayoutParams(-1, 0, 1));
 
-        HorizontalScrollView scroll = new HorizontalScrollView(context);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setFillViewport(true);
+        extraKeys = new HorizontalScrollView(context);
+        extraKeys.setHorizontalScrollBarEnabled(false);
+        extraKeys.setFillViewport(true);
+        extraKeys.setBackgroundColor(BACKGROUND);
         LinearLayout keys = new LinearLayout(context);
         keys.setGravity(Gravity.CENTER_VERTICAL);
-        keys.setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 8));
-        keys.setBackgroundColor(SURFACE);
+        keys.setPadding(dp(context, 8), dp(context, 3), dp(context, 8), dp(context, 5));
+        key(keys, "Paste", "Paste copied text into the terminal", this::paste);
         ctrlKey = key(keys, "Ctrl", "Control", this::toggleControl);
         altKey = key(keys, "Alt", "Alt", this::toggleAlt);
         scan(keys, "Esc", "Escape", KeyEvent.KEYCODE_ESCAPE);
@@ -105,17 +106,32 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         scan(keys, "End", "End", KeyEvent.KEYCODE_MOVE_END);
         scan(keys, "PgUp", "Page up", KeyEvent.KEYCODE_PAGE_UP);
         scan(keys, "PgDn", "Page down", KeyEvent.KEYCODE_PAGE_DOWN);
-        scroll.addView(keys);
-        addView(scroll);
+        extraKeys.addView(keys);
+        boolean showKeys = context.getSharedPreferences("terminal_ui", Context.MODE_PRIVATE)
+            .getBoolean("extra_keys_visible", true);
+        extraKeys.setVisibility(showKeys ? VISIBLE : GONE);
+        keysToggle.setSelected(showKeys);
+        keysToggle.setBackground(tap(context, showKeys ? ELEVATED : BACKGROUND, 10));
+        addView(extraKeys);
+
+        LinearLayout controls = new LinearLayout(context);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(dp(context, 10), dp(context, 2), dp(context, 10), dp(context, 4));
+        controls.setBackgroundColor(BACKGROUND);
+        controls.addView(launch, new LayoutParams(-2, dp(context, 38)));
+        controls.addView(new android.view.View(context), new LayoutParams(0, 1, 1));
+        controls.addView(keysToggle, new LayoutParams(-2, dp(context, 38)));
+        controls.addView(keyboardButton, new LayoutParams(dp(context, 48), dp(context, 38)));
+        addView(controls);
     }
 
     private TextView key(LinearLayout keys, String label, String description, Runnable click) {
         TextView button = action(getContext(), label, description, TEXT, click);
-        button.setTextSize(13);
+        button.setTextSize(12);
         button.setMinWidth(dp(getContext(), 42));
-        button.setBackground(tap(getContext(), ELEVATED, 8));
-        LayoutParams params = new LayoutParams(-2, dp(getContext(), 42));
-        params.rightMargin = dp(getContext(), 5);
+        button.setBackground(tap(getContext(), ELEVATED, 10));
+        LayoutParams params = new LayoutParams(-2, dp(getContext(), 36));
+        params.rightMargin = dp(getContext(), 4);
         keys.addView(button, params);
         return button;
     }
@@ -183,6 +199,15 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         keyState(altKey, alt);
     }
 
+    private void toggleExtraKeys() {
+        boolean visible = extraKeys.getVisibility() != VISIBLE;
+        extraKeys.setVisibility(visible ? VISIBLE : GONE);
+        keysToggle.setSelected(visible);
+        keysToggle.setBackground(tap(getContext(), visible ? ELEVATED : BACKGROUND, 10));
+        getContext().getSharedPreferences("terminal_ui", Context.MODE_PRIVATE).edit()
+            .putBoolean("extra_keys_visible", visible).apply();
+    }
+
     private void keyState(TextView key, boolean state) {
         key.setSelected(state);
         key.setBackground(tap(getContext(), state ? BUBBLE : ELEVATED, 8));
@@ -206,7 +231,63 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         return scale;
     }
 
-    @Override public void onSingleTapUp(MotionEvent e) { keyboard(); }
+    @Override public void onSingleTapUp(MotionEvent e) {
+        String url = terminalUrlAt(e);
+        if (url != null) callbacks.openTerminalUrl(url);
+        else keyboard();
+    }
+
+    private String terminalUrlAt(MotionEvent event) {
+        TerminalEmulator emulator = view.mEmulator;
+        if (emulator == null) return null;
+        int[] cell = view.getColumnAndRow(event, true);
+        int column = cell[0];
+        int row = cell[1];
+        TerminalBuffer screen = emulator.getScreen();
+        int firstRow = -screen.getActiveTranscriptRows();
+        int lastRow = emulator.mRows - 1;
+        if (column < 0 || column >= emulator.mColumns || row < firstRow || row > lastRow) return null;
+
+        int startRow = row;
+        while (startRow > firstRow && screen.getLineWrap(startRow - 1)) startRow--;
+        int endRow = row;
+        while (endRow < lastRow && screen.getLineWrap(endRow)) endRow++;
+
+        String line = screen.getSelectedText(0, startRow, emulator.mColumns, endRow, true, true);
+        int offset = screen.getTextIndexAtColumn(row, column);
+        if (row > startRow) {
+            offset += screen.getSelectedText(0, startRow, emulator.mColumns, row - 1, true, true).length();
+        }
+        Matcher matcher = TERMINAL_URL.matcher(line);
+        while (matcher.find()) {
+            int end = trimUrlPunctuation(line, matcher.start(), matcher.end());
+            if (offset >= matcher.start() && offset < end) return line.substring(matcher.start(), end);
+        }
+        return null;
+    }
+
+    private static int trimUrlPunctuation(String line, int start, int end) {
+        while (end > start) {
+            char last = line.charAt(end - 1);
+            if (".,;:!?…".indexOf(last) >= 0) {
+                end--;
+                continue;
+            }
+            char opening = last == ')' ? '(' : last == ']' ? '[' : last == '}' ? '{' : 0;
+            if (opening != 0 && count(line, start, end, last) > count(line, start, end, opening)) {
+                end--;
+                continue;
+            }
+            break;
+        }
+        return end;
+    }
+
+    private static int count(String text, int start, int end, char target) {
+        int result = 0;
+        for (int i = start; i < end; i++) if (text.charAt(i) == target) result++;
+        return result;
+    }
     @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
     @Override public boolean shouldEnforceCharBasedInput() { return true; }
     @Override public boolean shouldUseCtrlSpaceWorkaround() { return false; }
@@ -238,7 +319,12 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
     }
 
     @Override public void onTextChanged(TerminalSession source) {
-        if (source == session) view.onScreenUpdated();
+        if (source != session) return;
+        view.onScreenUpdated();
+        TerminalEmulator emulator = source.getEmulator();
+        if (emulator == null) return;
+        String transcript = emulator.getScreen().getTranscriptTextWithFullLinesJoined();
+        if (transcript.contains("accounts.google.com/o/oauth2/auth")) callbacks.onTerminalText(transcript);
     }
 
     @Override public void onTitleChanged(TerminalSession source) {

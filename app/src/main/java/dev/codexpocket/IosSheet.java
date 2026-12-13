@@ -40,10 +40,20 @@ final class IosSheet {
 
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView back = new ImageView(context);
+        back.setImageResource(R.drawable.ic_back);
+        back.setImageTintList(ColorStateList.valueOf(SECONDARY));
+        back.setScaleType(ImageView.ScaleType.CENTER);
+        back.setContentDescription("Back");
+        back.setBackground(tap(context, 0x00000000, 24));
+        back.setOnClickListener(view -> dialog.dismiss());
+        back.setFocusable(true);
+        top.addView(back, new LinearLayout.LayoutParams(dp(context, 44), dp(context, 50)));
         TextView heading = text(context, title, 22, TEXT, true);
+        heading.setGravity(Gravity.CENTER);
+        heading.setPadding(dp(context, 40), 0, dp(context, 40), 0);
         top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(action(context, "Done", "Close " + title, BLUE, dialog::dismiss),
-            new LinearLayout.LayoutParams(-2, dp(context, 50)));
+        top.addView(new View(context), new LinearLayout.LayoutParams(dp(context, 44), dp(context, 50)));
         card.addView(top);
 
         ScrollView scroll = new ScrollView(context) {
@@ -98,6 +108,14 @@ final class IosSheet {
     }
 
     void iconRow(int icon, String title, String detail, Runnable onClick) {
+        iconRow(icon, title, detail, BLUE, onClick);
+    }
+
+    void providerRow(int icon, String title, String detail, Runnable onClick) {
+        iconRow(icon, title, detail, 0, onClick);
+    }
+
+    private void iconRow(int icon, String title, String detail, int tint, Runnable onClick) {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(context, 54));
@@ -105,7 +123,7 @@ final class IosSheet {
         row.setBackground(tap(context, 0x00000000, 0));
         ImageView mark = new ImageView(context);
         mark.setImageResource(icon);
-        mark.setImageTintList(ColorStateList.valueOf(BLUE));
+        if (tint != 0) mark.setImageTintList(ColorStateList.valueOf(tint));
         mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         row.addView(mark, new LinearLayout.LayoutParams(dp(context, 23), dp(context, 23)));
         LinearLayout labels = new LinearLayout(context);

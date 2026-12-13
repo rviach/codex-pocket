@@ -8,7 +8,7 @@ android_jar=$sdk_dir/platforms/android-35/android.jar
 boot_classpath=$android_jar:$tools_dir/core-lambda-stubs.jar
 build_dir=$PWD/build
 cache_dir=${POCKET_PACKAGE_CACHE:-$build_dir/packages}
-apk=$build_dir/Codex-Pocket.apk
+apk=$build_dir/Pocket-Agents.apk
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -26,11 +26,18 @@ if [[ ! -f "$annotations" ]]; then
 fi
 printf '%s  %s\n' 97dc45afefe3a1e421da42b8b6e9f90491477c45fc6178203e3a5e8a05ee8553 "$annotations" \
     | sha256sum --check --status
+xz_jar=$cache_dir/xz-1.10.jar
+if [[ ! -f "$xz_jar" ]]; then
+    curl -fsSL --retry 2 https://repo.maven.apache.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar \
+        -o "$xz_jar"
+fi
+printf '%s  %s\n' 95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888 "$xz_jar" \
+    | sha256sum --check --status
 mapfile -t sources < <(find app/src/main/java "$work/generated" -name '*.java' -type f)
 
 if command -v javac >/dev/null; then
     javac -source 8 -target 8 -encoding UTF-8 -bootclasspath "$boot_classpath" \
-        -classpath "$annotations" -d "$work/classes" "${sources[@]}"
+        -classpath "$annotations:$xz_jar" -d "$work/classes" "${sources[@]}"
 else
     compiler=$cache_dir/ecj-3.38.0.jar
     if [[ ! -f "$compiler" ]]; then
@@ -41,17 +48,17 @@ else
     printf '%s  %s\n' 97c566b120009c203a2fc8b291f4a9adbc171cf1ccb70f06f6b4e1828c00ce8e "$compiler" \
         | sha256sum --check --status
     java -jar "$compiler" -8 -warn:-deprecation -encoding UTF-8 -bootclasspath "$boot_classpath" \
-        -classpath "$annotations" -d "$work/classes" "${sources[@]}"
+        -classpath "$annotations:$xz_jar" -d "$work/classes" "${sources[@]}"
 fi
 (
     cd "$work/classes"
     zip -q -r "$work/app.jar" dev com
 )
 "$tools_dir/d8" --lib "$android_jar" --classpath "$annotations" --min-api 26 \
-    --output "$work/package" "$work/app.jar"
+    --output "$work/package" "$work/app.jar" "$xz_jar"
 (
     cd "$work/package"
-    zip -q -5 -r "$work/base.apk" classes.dex lib
+    zip -q -5 -r "$work/base.apk" classes*.dex lib
 )
 "$tools_dir/zipalign" -f 4 "$work/base.apk" "$work/aligned.apk"
 

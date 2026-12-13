@@ -1,10 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.codexpocket" android:versionCode="10" android:versionName="0.5.4">
+    package="dev.codexpocket" android:versionCode="27" android:versionName="0.8.4">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
     <application android:theme="@style/PocketTheme"
-        android:label="Codex Pocket" android:icon="@drawable/ic_codex" android:usesCleartextTraffic="false"
+        android:label="Pocket Agents" android:icon="@drawable/ic_pocket_agents" android:usesCleartextTraffic="false"
         android:allowBackup="false" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -15,5 +26,7 @@
             </intent-filter>
         </activity>
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
+        <service android:name=".ProviderInstallService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
