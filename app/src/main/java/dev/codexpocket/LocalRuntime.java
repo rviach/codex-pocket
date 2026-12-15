@@ -1674,6 +1674,44 @@ final class LocalRuntime {
         ensureAgentCommands();
     }
 
+    /**
+     * Environment for the first-agent server that runs on the phone (see PhoneHost). Files in the app's data folder
+     * cannot be executed directly, so the server starts the agent CLIs through /system/bin/sh and the same wrappers
+     * the terminal uses; first-agent reads FIRST_AGENT_CODEX_LAUNCHER and FIRST_AGENT_CLAUDE_LAUNCHER for that.
+     */
+    Map<String, String> phoneHostEnvironment() throws Exception {
+        Files.createDirectories(home.toPath());
+        Files.createDirectories(agentHome.toPath());
+        Files.createDirectories(bin.toPath());
+        String codexVersion = installedProviderVersion("Codex");
+        File codexLink = new File(bin, "codex");
+        if (!codexVersion.isEmpty()) writeCodexWrapper(codexLink, new File(codexRoot, "versions/" + codexVersion + "/codex"));
+        else Files.deleteIfExists(codexLink.toPath());
+        link("bash", "libpocketbash.so");
+        link("rg", "libpocketrg.so");
+        copyAsset("cert.pem", cert);
+        ensureAgentCommands();
+        Map<String, String> env = new HashMap<>();
+        configure(env);
+        env.put("TERM", "dumb");
+        env.put("NODE_EXTRA_CA_CERTS", cert.getAbsolutePath());
+        if (!codexVersion.isEmpty()) {
+            env.put("FIRST_AGENT_CODEX_LAUNCHER", new JSONArray(Arrays.asList("/system/bin/sh", codexLink.getAbsolutePath())).toString());
+        }
+        if (providerInstalled("Claude Code")) {
+            env.put("FIRST_AGENT_CLAUDE_LAUNCHER", new JSONArray(Arrays.asList("/system/bin/sh", new File(bin, "claude").getAbsolutePath())).toString());
+        }
+        // Claude Code runs inside the Alpine root where agentHome is /root, so its transcripts live there.
+        env.put("CLAUDE_PROJECTS_ROOT", new File(agentHome, ".claude/projects").getAbsolutePath());
+        env.put("FIRST_AGENT_CLAUDE_SCOPE", "0");
+        if (env.containsKey("HTTPS_PROXY")) env.put("NODE_USE_ENV_PROXY", "1");
+        return env;
+    }
+
+    File nativeLibraries() {
+        return libraries;
+    }
+
     private void writeCodexWrapper(File wrapper, File codex) throws IOException {
         String proxyEnvironment = proxyExports(networkProxyAddress());
         String body = "#!/system/bin/sh\n"

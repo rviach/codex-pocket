@@ -37,6 +37,15 @@ requests require internet access.
 Install updates over the previous version to keep the existing app data and sessions.
 Terminal programs run with the app's Android permissions.
 
+## First Agent on the phone
+
+The **First Agent** icon opens first-agent running on this phone, with no PC or server: Node.js for Android runs
+first-agent's server on `127.0.0.1:3001`, which serves the same web UI the laptop and Azure use, and starts Codex and
+Claude Code installed under **AI providers**. A foreground service with a wake lock keeps it running when the screen
+is off and restarts it if it exits; the notification has **Stop**. Only the model providers need internet. Codex
+chats made in Pocket Agents appear in first-agent's Sessions, and projects are the same `projects` folders.
+The server log is `files/phone-host/server.log`.
+
 ## Build
 
 Use Android SDK Platform 35 and Build Tools 35.0.0, Java 17 or newer,
@@ -46,6 +55,12 @@ Python 3.11 or newer, curl, dpkg-deb, and zip. The script reads
 ```sh
 ./scripts/build-apk.sh
 ```
+
+To include first-agent, build its bundle (`npm run build:phone` in the first-agent repository) and pass it:
+`FIRST_AGENT_PHONE_BUNDLE=/path/to/first-agent/dist/phone/first-agent-phone.tar.gz ./scripts/build-apk.sh`.
+Without it the APK still builds; the First Agent screen then says the server is not included. `POCKET_KEYSTORE`
+selects the signing key; an update installs over the previous version only when it is signed with the same key.
+Where `dpkg-deb` is missing the scripts unpack packages with `bsdtar`.
 
 ## Runtime sources
 

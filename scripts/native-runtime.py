@@ -3,17 +3,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import file_digest
 from pathlib import Path
-from shutil import copyfile, copyfileobj
+from shutil import copyfile, copyfileobj, which
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 REPO = "https://packages.termux.dev/apt/termux-main/pool/main/"
 PREFIX = Path("data/data/com.termux/files/usr")
 PACKAGES = {
-    "openssl": ("o/openssl/openssl_1:3.6.5_aarch64.deb", "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"),
+    "openssl": ("o/openssl3/openssl3_3.6.5_aarch64.deb", "8efc6eb4dc623d669ede8da9c05a52e263ea676d394cc6560cfade0d55ffdcf4"),
     "ca-certificates": ("c/ca-certificates/ca-certificates_1:2026.12.03_all.deb", "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"),
-    "pcre2": ("p/pcre2/pcre2_10.49_aarch64.deb", "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724"),
+    "pcre2": ("p/pcre2/pcre2_10.50_aarch64.deb", "969ac071b689f7b18aff3443270be8ad87d10c55378de7d0acae86399fb292ee"),
     "ripgrep": ("r/ripgrep/ripgrep_16.0.0_aarch64.deb", "b24d44fd66baf62aeee78c12fabe9dcac6424add0daa271645312d4276be9f59"),
     "bash": ("b/bash/bash_5.3.20_aarch64.deb", "26b5b3ab5b0ac0e3b372ac1e7ddd89270519c1eb25b88fe4175485c2de8086b2"),
     "libandroid-support": ("liba/libandroid-support/libandroid-support_29-1_aarch64.deb", "f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517"),
@@ -53,7 +54,19 @@ def fetch(cache, name):
     with archive.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError(f"Package checksum mismatch: {archive}")
-    subprocess.run(["dpkg-deb", "-x", archive, cache / name], check=True)
+    extract_deb(archive, cache / name)
+
+
+def extract_deb(archive, destination):
+    """Unpack a .deb's data archive; bsdtar is the fallback where dpkg-deb is not installed."""
+    if which("dpkg-deb"):
+        subprocess.run(["dpkg-deb", "-x", archive, destination], check=True)
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as work:
+        subprocess.run(["bsdtar", "-xf", archive, "-C", work], check=True)
+        data = next(Path(work).glob("data.tar*"))
+        subprocess.run(["bsdtar", "-xf", data, "-C", destination], check=True)
 
 
 def package(cache, lib, assets):
