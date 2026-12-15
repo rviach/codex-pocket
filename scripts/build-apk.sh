@@ -18,7 +18,10 @@ python3 scripts/native-runtime.py "$cache_dir" "$work/package/lib/arm64-v8a" "$w
 python3 scripts/phone-host-runtime.py "$cache_dir" "$work/assets"
 cp app/src/main/assets/termux-LICENSE.md "$work/assets/"
 "$tools_dir/aapt2" compile --dir app/src/main/res -o "$work/resources.zip"
-"$tools_dir/aapt2" link -I "$android_jar" -A "$work/assets" --java "$work/generated" \
+# POCKET_APPLICATION_ID installs a test build next to the released app (own data, own sign-ins).
+rename=()
+if [[ -n ${POCKET_APPLICATION_ID:-} ]]; then rename=(--rename-manifest-package "$POCKET_APPLICATION_ID"); fi
+"$tools_dir/aapt2" link -I "$android_jar" -A "$work/assets" --java "$work/generated" "${rename[@]}" \
     --manifest app/src/main/AndroidManifest.xml "$work/resources.zip" -o "$work/base.apk"
 
 annotations=$cache_dir/annotation-1.3.0.jar
