@@ -1,6 +1,8 @@
 package dev.codexpocket;
 
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -1473,6 +1475,48 @@ final class LocalRuntime {
         } finally {
             timeout.removeCallbacks(limit);
             close(process);
+        }
+    }
+
+    JSONObject opencodeUsage() throws Exception {
+        File database = new File(agentHome, ".local/share/opencode/opencode.db");
+        if (!database.isFile()) throw new IOException("OpenCode is not signed in on this phone.");
+        String key = "";
+        SQLiteDatabase sqlite = null;
+        Cursor cursor = null;
+        try {
+            sqlite = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            cursor = sqlite.rawQuery("select value from credential where integration_id = \'opencode\' order by active desc, time_updated desc limit 1", null);
+            if (cursor.moveToFirst()) {
+                JSONObject credential = new JSONObject(cursor.getString(0));
+                key = credential.optString("key", "");
+            }
+        } finally {
+            if (cursor != null) cursor.close();
+            if (sqlite != null) sqlite.close();
+        }
+        if (key == null || key.isEmpty()) throw new IOException("OpenCode is not signed in on this phone.");
+        HttpURLConnection connection = (HttpURLConnection) new URL("https://opencode.ai/inference/go/v1/usage").openConnection();
+        connection.setRequestProperty("Authorization", "Bearer " + key);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("User-Agent", "Pocket-Agents/" + clientVersion());
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(20000);
+        try {
+            int status = connection.getResponseCode();
+            InputStream input = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+            StringBuilder body = new StringBuilder();
+            if (input != null) try (InputStream stream = input) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = stream.read(buffer)) != -1) body.append(new String(buffer, 0, count, StandardCharsets.UTF_8));
+            }
+            if (status != 200) throw new IOException(status == 401 || status == 403
+                ? "OpenCode account is not active for Go." : "OpenCode usage request failed (" + status + ").");
+            Log.i("PocketUsage", "OpenCode usage loaded");
+            return new JSONObject(body.toString());
+        } finally {
+            connection.disconnect();
         }
     }
 

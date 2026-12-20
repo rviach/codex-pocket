@@ -332,6 +332,9 @@ public final class MainActivity extends Activity {
         if (getIntent().getBooleanExtra(ProviderInstallService.EXTRA_OPEN_PROVIDERS, false)) {
             showProviderManager();
         }
+        if (getIntent().getBooleanExtra("open_usage", false)) {
+            rootLayer.post(this::openUsageWhenIdle);
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -717,12 +720,16 @@ public final class MainActivity extends Activity {
         updateSend();
     }
 
-    private void showUsagePanel() {
-        if (!runtime.providerInstalled("Codex")) {
-            notice("Install Codex to view usage limits.");
-            showProviderManager();
+    private void openUsageWhenIdle() {
+        if (isFinishing() || isDestroyed()) return;
+        if (busy || terminalPane.isCodexRunning()) {
+            rootLayer.postDelayed(this::openUsageWhenIdle, 400);
             return;
         }
+        showUsagePanel();
+    }
+
+    private void showUsagePanel() {
         usage = true;
         terminal = false;
         mainHeader.setVisibility(View.VISIBLE);
@@ -3237,17 +3244,23 @@ public final class MainActivity extends Activity {
 
     private void loadUsageLimits() {
         if (busy) {
-            renderUsage(null, "Wait for the current Codex response to finish before refreshing usage.");
+            renderUsage(null, "Wait for the current task to finish before refreshing usage.");
             return;
         }
         File cwd = project;
         run("Loading usage…", true, () -> {
+            JSONObject combined = new JSONObject();
             try {
-                JSONObject snapshot = runtime.rateLimits(cwd);
-                return () -> renderUsage(snapshot, null);
+                combined.put("codex", runtime.rateLimits(cwd));
             } catch (Exception error) {
-                return () -> renderUsage(null, "Could not load usage limits. Check your sign-in and try again.");
+                combined.put("codexError", error.getMessage() == null ? "Codex usage is unavailable." : error.getMessage());
             }
+            try {
+                combined.put("opencode", runtime.opencodeUsage());
+            } catch (Exception error) {
+                combined.put("opencodeError", error.getMessage() == null ? "OpenCode usage is unavailable." : error.getMessage());
+            }
+            return () -> renderUsage(combined, null);
         });
     }
 
@@ -3255,7 +3268,7 @@ public final class MainActivity extends Activity {
         if (usageContent == null) return;
         usageContent.removeAllViews();
         usageContent.addView(text("Usage limits", 28, TEXT, true));
-        TextView caption = text("Live usage from your Codex account", 14, MUTED, false);
+        TextView caption = text("Live usage from your connected accounts", 14, MUTED, false);
         caption.setPadding(0, dp(5), 0, dp(12));
         usageContent.addView(caption);
         TextView refresh = button("Refresh", "Refresh usage limits", SURFACE, BLUE, this::loadUsageLimits);
@@ -3268,20 +3281,87 @@ public final class MainActivity extends Activity {
             addUsageNote("Loading your current limits…");
             return;
         }
-        JSONObject snapshot = response.optJSONObject("rateLimits");
-        if (snapshot == null) {
-            JSONObject buckets = response.optJSONObject("rateLimitsByLimitId");
-            if (buckets != null) snapshot = buckets.optJSONObject("codex");
+        addUsageHeading("Codex");
+        String codexError = response.optString("codexError", "");
+        JSONObject codex = response.optJSONObject("codex");
+        if (!codexError.isEmpty()) addUsageNote(codexError);
+        else if (codex == null) addUsageNote("Codex usage is unavailable.");
+        else {
+            JSONObject snapshot = codex.optJSONObject("rateLimits");
+            if (snapshot == null) {
+                JSONObject buckets = codex.optJSONObject("rateLimitsByLimitId");
+                if (buckets != null) snapshot = buckets.optJSONObject("codex");
+            }
+            if (snapshot == null) addUsageNote("Codex usage limits are unavailable for this account.");
+            else {
+                String plan = snapshot.optString("planType", "");
+                if (!plan.isEmpty() && !plan.equals("null")) addUsageNote("Plan: " + plan);
+                addLimitWindow("Short window", snapshot.optJSONObject("primary"));
+                addLimitWindow("Long window", snapshot.optJSONObject("secondary"));
+                if (snapshot.optBoolean("spendControlReached")) addUsageNote("The account\'s usage limit has been reached.");
+            }
         }
-        if (snapshot == null) {
-            addUsageNote("Usage limits are unavailable for this account.");
-            return;
+        addUsageHeading("OpenCode Go");
+        String opencodeError = response.optString("opencodeError", "");
+        JSONObject opencode = response.optJSONObject("opencode");
+        if (!opencodeError.isEmpty()) addUsageNote(opencodeError);
+        else if (opencode == null) addUsageNote("OpenCode usage is unavailable.");
+        else {
+            JSONObject usage = opencode.optJSONObject("usage");
+            if (usage == null) addUsageNote("OpenCode usage limits are unavailable for this account.");
+            else {
+                addUsageWindow("5-hour window", usage.optJSONObject("rolling"));
+                addUsageWindow("Weekly window", usage.optJSONObject("weekly"));
+                addUsageWindow("Monthly window", usage.optJSONObject("monthly"));
+            }
         }
-        String plan = snapshot.optString("planType", "");
-        if (!plan.isEmpty() && !plan.equals("null")) addUsageNote("Plan: " + plan);
-        addLimitWindow("Short window", snapshot.optJSONObject("primary"));
-        addLimitWindow("Long window", snapshot.optJSONObject("secondary"));
-        if (snapshot.optBoolean("spendControlReached")) addUsageNote("The account's usage limit has been reached.");
+    }
+
+    private void addUsageHeading(String title) {
+        TextView heading = text(title.toUpperCase(java.util.Locale.ROOT), 12, MUTED, true);
+        heading.setLetterSpacing(0.08f);
+        heading.setPadding(dp(4), dp(18), dp(4), dp(6));
+        usageContent.addView(heading);
+    }
+
+    private void addUsageWindow(String title, JSONObject meter) {
+        if (meter == null) return;
+        LinearLayout card = column();
+        card.setPadding(dp(16), dp(14), dp(16), dp(15));
+        card.setBackground(panel(SURFACE, 19, 0));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.topMargin = dp(10);
+        usageContent.addView(card, cardParams);
+        int percent = meter.optInt("percent", -1);
+        boolean limited = "rate-limited".equals(meter.optString("status", ""));
+        int accent = limited ? 0xFFE5484D : BLUE;
+        LinearLayout labels = row();
+        labels.addView(text(title, 17, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        labels.addView(text(percent < 0 ? "—" : percent + "%", 17, accent, true));
+        card.addView(labels);
+        TextView state = text(limited ? "Limit reached" : "Available", 13, limited ? accent : MUTED, false);
+        state.setPadding(0, dp(5), 0, dp(10));
+        card.addView(state);
+        if (percent >= 0) {
+            ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            progress.setMax(100);
+            progress.setProgress(Math.min(100, Math.max(0, percent)));
+            progress.setProgressTintList(ColorStateList.valueOf(accent));
+            progress.setProgressBackgroundTintList(ColorStateList.valueOf(ELEVATED));
+            card.addView(progress, new LinearLayout.LayoutParams(-1, dp(6)));
+        }
+        String resets = meter.optString("resetsAt", "");
+        if (!resets.isEmpty()) {
+            String label = "Resets " + resets;
+            try {
+                java.time.Instant instant = java.time.Instant.parse(resets);
+                label = "Resets " + java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm", java.util.Locale.ENGLISH)
+                    .format(instant.atZone(java.time.ZoneId.systemDefault()));
+            } catch (Exception ignored) {}
+            TextView resetLabel = text(label, 13, MUTED, false);
+            resetLabel.setPadding(0, dp(9), 0, 0);
+            card.addView(resetLabel);
+        }
     }
 
     private void addUsageNote(String value) {
