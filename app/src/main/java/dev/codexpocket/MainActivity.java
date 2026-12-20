@@ -886,7 +886,10 @@ public final class MainActivity extends Activity {
             title = item.optString("name", "Agent tool");
             JSONObject input = item.optJSONObject("input");
             JSONObject state = item.optJSONObject("state");
-            detail = input != null ? input.toString() : state != null ? state.toString() : "Tool activity";
+            if (input == null && state != null) input = state.optJSONObject("input");
+            String command = input == null ? "" : input.optString("command", "");
+            detail = !command.isEmpty() ? command : input != null ? input.toString()
+                : state != null ? state.optString("status", "Tool activity") : "Tool activity";
         } else if (kind.equals("commandExecution")) {
             title = "Terminal command";
             detail = payload.optString("command", "");
@@ -931,18 +934,42 @@ public final class MainActivity extends Activity {
         if (payload == null) payload = item;
         StringBuilder details = new StringBuilder();
         if (payload != null) {
-            details.append(payload.optString("type").replaceAll("([a-z])([A-Z])", "$1 $2"));
-            String command = payload.optString("command");
-            if (!command.isEmpty()) details.append("\n\n").append(command);
-            String output = payload.optString("aggregatedOutput");
-            if (!output.isEmpty()) details.append("\n\n").append(output);
-            String error = payload.optString("error");
-            if (!error.isEmpty()) details.append("\n\n").append(error);
-            JSONArray changes = payload.optJSONArray("changes");
-            for (int i = 0; changes != null && i < changes.length(); i++) {
-                JSONObject change = changes.optJSONObject(i);
-                if (change != null) details.append("\n").append(change.optString("kind"))
-                    .append("  ").append(change.optString("path"));
+            if (payload.optString("type").equals("agentTool")) {
+                details.append(payload.optString("name", "Tool"));
+                JSONObject input = payload.optJSONObject("input");
+                JSONObject state = payload.optJSONObject("state");
+                if (input == null && state != null) input = state.optJSONObject("input");
+                if (state != null && !state.isNull("status")) {
+                    details.append("\n\nStatus: ").append(state.optString("status"));
+                }
+                if (input != null) {
+                    String command = input.optString("command");
+                    details.append("\n\n").append(command.isEmpty() ? input.toString() : command);
+                }
+                if (state != null) {
+                    JSONArray content = state.optJSONArray("content");
+                    if (content != null) for (int i = 0; i < content.length(); i++) {
+                        JSONObject block = content.optJSONObject(i);
+                        if (block != null) {
+                            String text = block.optString("text");
+                            if (!text.isEmpty()) details.append("\n\n").append(text);
+                        }
+                    }
+                }
+            } else {
+                details.append(payload.optString("type").replaceAll("([a-z])([A-Z])", "$1 $2"));
+                String command = payload.optString("command");
+                if (!command.isEmpty()) details.append("\n\n").append(command);
+                String output = payload.optString("aggregatedOutput");
+                if (!output.isEmpty()) details.append("\n\n").append(output);
+                String error = payload.optString("error");
+                if (!error.isEmpty()) details.append("\n\n").append(error);
+                JSONArray changes = payload.optJSONArray("changes");
+                for (int i = 0; changes != null && i < changes.length(); i++) {
+                    JSONObject change = changes.optJSONObject(i);
+                    if (change != null) details.append("\n").append(change.optString("kind"))
+                        .append("  ").append(change.optString("path"));
+                }
             }
         }
         sheet.note(details.toString());
@@ -1324,9 +1351,9 @@ public final class MainActivity extends Activity {
         if (agent.equals("OpenCode") && openCodeSessions != null) {
             String sessionId = preferences.getString(agentSessionKey("OpenCode"), "");
             if (!sessionId.isEmpty()) {
-                List<SessionHistory.Message> messages = openCodeSessions.messages(sessionId);
-                if (!messages.isEmpty()) {
-                    renderOpenCodeMessages(messages);
+                List<OpenCodeSessions.Entry> entries = openCodeSessions.entries(sessionId);
+                if (!entries.isEmpty()) {
+                    renderOpenCodeEntries(entries);
                     return;
                 }
             }
@@ -1355,12 +1382,56 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void renderOpenCodeMessages(List<SessionHistory.Message> messages) {
-        for (SessionHistory.Message entry : messages) {
-            message(entry.user, entry.text, false, new ArrayList<>());
-            appendLog("\n" + (entry.user ? "> " : "OpenCode: ") + entry.text + "\n");
+    private void renderOpenCodeEntries(List<OpenCodeSessions.Entry> entries) {
+        for (OpenCodeSessions.Entry entry : entries) {
+            if (entry.kind == OpenCodeSessions.Entry.USER) {
+                message(true, entry.text, false, new ArrayList<>());
+                appendLog("\n> " + entry.text + "\n");
+            } else if (entry.kind == OpenCodeSessions.Entry.ASSISTANT) {
+                message(false, entry.text, false, new ArrayList<>());
+                appendLog("\nOpenCode: " + entry.text + "\n");
+            } else if (entry.kind == OpenCodeSessions.Entry.THINKING) {
+                if (showToolActivity) addThinking(entry.text);
+            } else if (entry.kind == OpenCodeSessions.Entry.TOOL) {
+                if (!showToolActivity) continue;
+                try {
+                    JSONObject item = new JSONObject().put("type", "agentTool")
+                        .put("name", entry.toolName)
+                        .put("input", entry.toolInput == null ? JSONObject.NULL : entry.toolInput)
+                        .put("state", entry.toolState == null ? JSONObject.NULL : entry.toolState);
+                    addToolActivity(item);
+                } catch (Exception ignored) {}
+            }
         }
         chatScroll.post(() -> chatScroll.scrollTo(0, chat.getHeight()));
+    }
+
+    private void addThinking(String value) {
+        if (!showToolActivity || value == null || value.trim().isEmpty()) return;
+        LinearLayout group = row();
+        group.setGravity(Gravity.START);
+        LinearLayout card = column();
+        card.setPadding(dp(12), dp(9), dp(12), dp(9));
+        card.setBackground(panel(SURFACE, 14, 0));
+        TextView heading = text("◇  Thinking", 13, MUTED, true);
+        card.addView(heading);
+        String compact = value.replace('\n', ' ').trim();
+        TextView preview = text(compact.length() > 220 ? compact.substring(0, 217) + "…" : compact,
+            12, MUTED, false);
+        preview.setMaxLines(3);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        preview.setPadding(dp(18), dp(4), 0, 0);
+        card.addView(preview);
+        card.setOnClickListener(view -> {
+            IosSheet sheet = new IosSheet(this, "Thinking");
+            sheet.note(value);
+            sheet.show();
+        });
+        card.setFocusable(true);
+        group.addView(card, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(6);
+        chat.addView(group, params);
     }
 
     private static List<File> mergeFiles(List<File> first, List<File> second) {
@@ -1526,8 +1597,8 @@ public final class MainActivity extends Activity {
                 if (sessions.isEmpty()) sheet.note("No saved chats");
                 for (int i = 0; i < sessions.size(); i++) {
                     SessionHistory.Session item = sessions.get(i);
-                    sheet.row(labels.get(i), chatDate(item.updated()), item.id.equals(thread),
-                        () -> run("Opening chat…", false, () -> {
+                    sheet.providerRow(R.drawable.ic_openai_provider, labels.get(i), chatDate(item.updated()),
+                        item.id.equals(thread), () -> run("Opening chat…", false, () -> {
                             List<SessionHistory.Message> messages = item.messages();
                             return () -> {
                                 restore(item.id, messages);
@@ -1559,22 +1630,15 @@ public final class MainActivity extends Activity {
             return () -> {
                 String selected = preferences.getString(agentSessionKey("OpenCode"), "");
                 IosSheet sheet = new IosSheet(this, "OpenCode sessions");
-                sheet.row("New chat", "Start a new OpenCode session", false, () -> {
-                    if (!agent.equals("OpenCode")) {
-                        agent = "OpenCode";
-                        preferences.edit().putString("agent", agent).apply();
-                        agentModel = preferences.getString("agent_model:" + agent, "");
-                        agentEffort = preferences.getString("agent_effort:" + agent, "");
-                    }
-                    newChat();
-                });
+                sheet.row("New chat", "Start a new OpenCode session", false, this::startNewOpenCodeChat);
                 if (sessions.isEmpty()) sheet.note("No OpenCode sessions found yet.");
                 for (OpenCodeSessions.Session item : sessions) {
                     String title = item.title.isEmpty() ? "Untitled session" : item.title.replace('\n', ' ');
                     if (title.length() > 64) title = title.substring(0, 61) + "…";
                     String detail = chatDate(item.updated)
                         + (item.messages > 0 ? " · " + item.messages + " messages" : "");
-                    sheet.row(title, detail, item.id.equals(selected), () -> openOpenCodeSession(item));
+                    sheet.providerRow(R.drawable.ic_opencode_provider, title, detail,
+                        item.id.equals(selected), () -> openOpenCodeSession(item));
                 }
                 sheet.row("PC sessions", null, false, this::openPcSessions);
                 sheet.row("Search chats", null, false, () -> searchChatHistory(true));
@@ -1589,7 +1653,7 @@ public final class MainActivity extends Activity {
             return;
         }
         run("Opening OpenCode session…", false, () -> {
-            List<SessionHistory.Message> messages = openCodeSessions.messages(item.id);
+            List<OpenCodeSessions.Entry> entries = openCodeSessions.entries(item.id);
             return () -> {
                 if (!agent.equals("OpenCode")) {
                     agent = "OpenCode";
@@ -1600,7 +1664,7 @@ public final class MainActivity extends Activity {
                 preferences.edit().putString(agentSessionKey("OpenCode"), item.id).apply();
                 clearConversation();
                 appendLog("[opencode session " + item.id + "]\n");
-                renderOpenCodeMessages(messages);
+                renderOpenCodeEntries(entries);
                 showMode(false, true);
                 updateSend();
             };
@@ -1997,6 +2061,15 @@ public final class MainActivity extends Activity {
             item.setFocusable(true);
             pcSessionsRows.addView(item, new LinearLayout.LayoutParams(-1, -2));
         }
+    }
+
+    private int providerIconFor(String name) {
+        if (name == null) return R.drawable.ic_pocket_agents;
+        if (name.equals("Codex")) return R.drawable.ic_openai_provider;
+        if (name.equals("Claude Code")) return R.drawable.ic_claude_provider;
+        if (name.equals("Antigravity")) return R.drawable.ic_antigravity_provider;
+        if (name.equals("OpenCode")) return R.drawable.ic_opencode_provider;
+        return R.drawable.ic_pocket_agents;
     }
 
     private int remoteProviderIcon(String provider) {
@@ -2521,7 +2594,8 @@ public final class MainActivity extends Activity {
                         String title = hit.snippet.replace('\n', ' ');
                         if (title.length() > 48) title = title.substring(0, 45) + "…";
                         String savedTitle = title;
-                        results.row(savedTitle, hit.agent + "\n" + projectTitle(new File(hit.project)) + "\n" + preview,
+                        results.providerRow(providerIconFor(hit.agent), savedTitle,
+                            hit.agent + " · " + projectTitle(new File(hit.project)) + "\n" + preview,
                             false, () -> {
                                 File target = new File(hit.project);
                                 if (!target.equals(project)) openProject(target);
@@ -2530,8 +2604,9 @@ public final class MainActivity extends Activity {
                             });
                         continue;
                     }
-                    results.row(hit.session.label(), projectTitle(new File(hit.session.cwd)) + ", "
-                        + chatDate(hit.session.updated()) + "\n" + preview, false, () -> {
+                    results.providerRow(R.drawable.ic_openai_provider, hit.session.label(),
+                        projectTitle(new File(hit.session.cwd)) + ", " + chatDate(hit.session.updated())
+                            + "\n" + preview, false, () -> {
                             File target = new File(hit.session.cwd);
                             if (!target.equals(project)) {
                                 preferences.edit().putString("project", target.getName())
@@ -2659,16 +2734,18 @@ public final class MainActivity extends Activity {
         LinearLayout items = column();
         if (!more) {
             menuGroup(items);
-            menuRow(items, R.drawable.ic_history, "Chats & sessions", null, this::chooseHistory);
+            menuRow(items, R.drawable.ic_history, "Chats & history", null, this::chooseHistory);
             menuRow(items, R.drawable.ic_folder, "Projects", null, this::chooseProject);
             menuRow(items, R.drawable.ic_terminal, "Terminal", null, () -> showMode(true, true));
             menuRow(items, R.drawable.ic_model, "AI & account", null, this::showProviderManager);
+            menuGroup(items);
+            addOpenCodeSessionsMenu(items);
             menuGroup(items);
             menuRow(items, R.drawable.ic_menu, "More", null, this::showMoreMenu, false);
         } else {
             menuGroup(items);
             menuRow(items, R.drawable.ic_theme, "Appearance", appearanceLabel(), this::showAppearancePicker);
-            menuRow(items, R.drawable.ic_tool, "Tool activity", null, this::toggleToolActivity);
+            menuRow(items, R.drawable.ic_tool, "Tool & thinking", null, this::toggleToolActivity);
             menuRow(items, R.drawable.ic_files, "Restore project from ZIP", null, this::selectImport);
             menuRow(items, R.drawable.ic_files, "Back up project", null, this::selectExport);
             menuRow(items, R.drawable.ic_update, "App & updates", null, this::showUpdatesPage, false);
@@ -3275,9 +3352,15 @@ public final class MainActivity extends Activity {
         row.setBackground(tap(this, 0x00000000, 14));
         ImageView mark = new ImageView(this);
         mark.setImageResource(icon);
-        if (icon == R.drawable.ic_openai_provider) mark.setImageTintList(null);
-        else mark.setImageTintList(ColorStateList.valueOf(menuIconTint(icon)));
-        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        boolean providerLogo = icon == R.drawable.ic_openai_provider || icon == R.drawable.ic_claude_provider
+            || icon == R.drawable.ic_opencode_provider || icon == R.drawable.ic_antigravity_provider;
+        if (providerLogo) {
+            mark.setImageTintList(null);
+            mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        } else {
+            mark.setImageTintList(ColorStateList.valueOf(menuIconTint(icon)));
+            mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        }
         row.addView(mark, size(24, 24));
         TextView title = text(label, 16, TEXT, false);
         title.setPadding(dp(13), 0, 0, 0);
@@ -3336,10 +3419,74 @@ public final class MainActivity extends Activity {
         super.onBackPressed();
     }
 
+    private void addOpenCodeSessionsMenu(LinearLayout items) {
+        TextView heading = text("OPENCODE SESSIONS", 12, MUTED, true);
+        heading.setLetterSpacing(0.08f);
+        heading.setPadding(dp(12), dp(4), dp(12), dp(6));
+        items.addView(heading);
+        menuRow(items, R.drawable.ic_plus, "New OpenCode chat", null, this::startNewOpenCodeChat);
+        if (openCodeSessions == null) return;
+        List<OpenCodeSessions.Session> sessions = openCodeSessions.list();
+        if (sessions.isEmpty()) {
+            TextView note = text("No OpenCode sessions yet.", 13, MUTED, false);
+            note.setPadding(dp(12), dp(4), dp(12), dp(8));
+            items.addView(note);
+            return;
+        }
+        String selected = preferences.getString(agentSessionKey("OpenCode"), "");
+        for (OpenCodeSessions.Session item : sessions) {
+            String title = item.title.isEmpty() ? "Untitled session" : item.title.replace('\n', ' ');
+            String detail = chatDate(item.updated)
+                + (item.messages > 0 ? " · " + item.messages + " messages" : "");
+            menuSessionRow(items, title, detail, item.id.equals(selected), () -> openOpenCodeSession(item));
+        }
+    }
+
+    private void menuSessionRow(LinearLayout parent, String label, String detail, boolean selected,
+                                Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(7), dp(12), dp(7));
+        row.setMinimumHeight(dp(48));
+        row.setBackground(tap(this, 0x00000000, 14));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_opencode_provider);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        row.addView(mark, size(24, 24));
+        LinearLayout labels = column();
+        labels.setPadding(dp(13), 0, 0, 0);
+        TextView title = text(label, 15, TEXT, false);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        labels.addView(title);
+        TextView hint = text((selected ? "✓  " : "") + detail, 11, selected ? BLUE : MUTED, false);
+        hint.setPadding(0, dp(2), 0, 0);
+        labels.addView(hint);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(2);
+        parent.addView(row, params);
+        row.setOnClickListener(view -> {
+            hideMainMenu();
+            action.run();
+        });
+        row.setFocusable(true);
+    }
+
+    private void startNewOpenCodeChat() {
+        if (!agent.equals("OpenCode")) {
+            agent = "OpenCode";
+            preferences.edit().putString("agent", agent).apply();
+            agentModel = preferences.getString("agent_model:" + agent, "");
+            agentEffort = preferences.getString("agent_effort:" + agent, "");
+        }
+        newChat();
+    }
+
     private void toggleToolActivity() {
         showToolActivity = !showToolActivity;
         preferences.edit().putBoolean("show_tool_activity", showToolActivity).apply();
-        notice(showToolActivity ? "Tool activity is shown in chat." : "Tool activity is hidden.");
+        notice(showToolActivity ? "Tools and thinking are shown in chat." : "Tools and thinking are hidden.");
     }
 
     private void loadUsageLimits() {

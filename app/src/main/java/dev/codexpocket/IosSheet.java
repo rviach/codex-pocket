@@ -108,14 +108,18 @@ final class IosSheet {
     }
 
     void iconRow(int icon, String title, String detail, Runnable onClick) {
-        iconRow(icon, title, detail, BLUE, onClick);
+        iconRow(icon, title, detail, BLUE, false, onClick);
     }
 
     void providerRow(int icon, String title, String detail, Runnable onClick) {
-        iconRow(icon, title, detail, 0, onClick);
+        providerRow(icon, title, detail, false, onClick);
     }
 
-    private void iconRow(int icon, String title, String detail, int tint, Runnable onClick) {
+    void providerRow(int icon, String title, String detail, boolean selected, Runnable onClick) {
+        iconRow(icon, title, detail, 0, selected, onClick);
+    }
+
+    private void iconRow(int icon, String title, String detail, int tint, boolean selected, Runnable onClick) {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(context, 54));
@@ -123,8 +127,13 @@ final class IosSheet {
         row.setBackground(tap(context, 0x00000000, 0));
         ImageView mark = new ImageView(context);
         mark.setImageResource(icon);
-        if (tint != 0) mark.setImageTintList(ColorStateList.valueOf(tint));
-        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        if (tint != 0) {
+            mark.setImageTintList(ColorStateList.valueOf(tint));
+            mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        } else {
+            mark.setImageTintList(null);
+            mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        }
         row.addView(mark, new LinearLayout.LayoutParams(dp(context, 23), dp(context, 23)));
         LinearLayout labels = new LinearLayout(context);
         labels.setOrientation(LinearLayout.VERTICAL);
@@ -136,11 +145,13 @@ final class IosSheet {
             labels.addView(hint);
         }
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        if (selected) row.addView(text(context, "✓", 17, BLUE, true));
         row.setOnClickListener(view -> {
             dialog.dismiss();
             onClick.run();
         });
         row.setFocusable(true);
+        row.setSelected(selected);
         add(row);
     }
 

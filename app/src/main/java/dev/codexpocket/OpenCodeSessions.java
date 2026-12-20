@@ -9,7 +9,7 @@ import org.json.JSONObject;
 
 /** Reads OpenCode sessions and messages from OpenCode's own SQLite database. */
 final class OpenCodeSessions {
-    private static final int MAX_MESSAGES = 120;
+    private static final int MAX_ENTRIES = 200;
 
     static final class Session {
         final String id;
@@ -22,6 +22,36 @@ final class OpenCodeSessions {
             this.title = title == null ? "" : title;
             this.updated = updated;
             this.messages = messages;
+        }
+    }
+
+    static final class Entry {
+        static final int USER = 1;
+        static final int ASSISTANT = 2;
+        static final int THINKING = 3;
+        static final int TOOL = 4;
+
+        final int kind;
+        final String text;
+        final String toolName;
+        final JSONObject toolInput;
+        final JSONObject toolState;
+
+        private Entry(int kind, String text, String toolName, JSONObject toolInput, JSONObject toolState) {
+            this.kind = kind;
+            this.text = text == null ? "" : text;
+            this.toolName = toolName == null ? "tool" : toolName;
+            this.toolInput = toolInput;
+            this.toolState = toolState;
+        }
+
+        static Entry text(int kind, String text) {
+            return new Entry(kind, text, null, null, null);
+        }
+
+        static Entry tool(String name, JSONObject state) {
+            JSONObject input = state == null ? null : state.optJSONObject("input");
+            return new Entry(TOOL, "", name, input, state);
         }
     }
 
@@ -73,63 +103,55 @@ final class OpenCodeSessions {
         return sessions;
     }
 
-    List<SessionHistory.Message> messages(String sessionId) {
-        List<SessionHistory.Message> messages = new ArrayList<>();
+    List<Entry> entries(String sessionId) {
+        List<Entry> entries = new ArrayList<>();
         SQLiteDatabase db = null;
         Cursor cursor = null;
         try {
             db = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-            cursor = db.rawQuery("select m.id, m.type, m.data, p.ordinal, p.data"
+            cursor = db.rawQuery("select m.id, m.type, m.data, p.ordinal, p.type, p.data"
                 + " from session_message m"
-                + " left join session_part p on p.message_id = m.id and p.type = 'text'"
+                + " left join session_part p on p.message_id = m.id"
+                + " and p.type in ('text', 'reasoning', 'tool')"
                 + " where m.session_id = ? and m.type in ('user', 'assistant')"
                 + " order by m.seq asc, p.ordinal asc", new String[]{sessionId});
-            String currentId = null;
-            boolean currentUser = false;
-            StringBuilder currentText = new StringBuilder();
+            String lastMessage = null;
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String type = cursor.getString(1);
                 String data = cursor.isNull(2) ? "" : cursor.getString(2);
-                String partData = cursor.isNull(4) ? null : cursor.getString(4);
-                if (!id.equals(currentId)) {
-                    addMessage(messages, currentId, currentUser, currentText);
-                    currentId = id;
-                    currentUser = "user".equals(type);
-                    currentText.setLength(0);
-                    if (currentUser) {
-                        JSONObject row = SessionHistory.parse(data);
-                        if (row != null) currentText.append(row.optString("text"));
-                    }
+                String partType = cursor.isNull(4) ? null : cursor.getString(4);
+                String partData = cursor.isNull(5) ? null : cursor.getString(5);
+                if ("user".equals(type)) {
+                    if (id.equals(lastMessage)) continue;
+                    lastMessage = id;
+                    JSONObject row = SessionHistory.parse(data);
+                    String text = row == null ? "" : row.optString("text");
+                    if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.USER, text));
+                    continue;
                 }
-                if (!currentUser && partData != null) {
-                    JSONObject part = SessionHistory.parse(partData);
-                    if (part != null) {
-                        String text = part.optString("text");
-                        if (!text.isEmpty()) {
-                            if (currentText.length() > 0) currentText.append('\n');
-                            currentText.append(text);
-                        }
-                    }
+                if (partType == null || partData == null) continue;
+                JSONObject part = SessionHistory.parse(partData);
+                if (part == null) continue;
+                if ("text".equals(partType)) {
+                    String text = part.optString("text");
+                    if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.ASSISTANT, text));
+                } else if ("reasoning".equals(partType)) {
+                    String text = part.optString("text");
+                    if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.THINKING, text));
+                } else if ("tool".equals(partType)) {
+                    String name = part.optString("name", "tool");
+                    entries.add(Entry.tool(name, part.optJSONObject("state")));
                 }
             }
-            addMessage(messages, currentId, currentUser, currentText);
         } catch (Exception ignored) {
         } finally {
             if (cursor != null) cursor.close();
             if (db != null) db.close();
         }
-        if (messages.size() > MAX_MESSAGES) {
-            return new ArrayList<>(messages.subList(messages.size() - MAX_MESSAGES, messages.size()));
+        if (entries.size() > MAX_ENTRIES) {
+            return new ArrayList<>(entries.subList(entries.size() - MAX_ENTRIES, entries.size()));
         }
-        return messages;
-    }
-
-    private static void addMessage(List<SessionHistory.Message> messages, String id, boolean user,
-                                   StringBuilder text) {
-        if (id == null) return;
-        String value = text.toString().trim();
-        if (value.isEmpty()) return;
-        messages.add(new SessionHistory.Message(user, value));
+        return entries;
     }
 }
