@@ -1448,6 +1448,7 @@ private fun ProvidersScreen(
     var accounts by remember { mutableStateOf<List<Account>>(readAccounts(prefs)) }
     var showAddAccount by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
+    var showDownloadLog by remember { mutableStateOf(false) }
     val openCodeStore = remember { OpenCodeSessions(runtime.agentHome()) }
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -1628,20 +1629,20 @@ private fun ProvidersScreen(
         })
         DividerLine()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(84.dp).clip(RoundedCornerShape(24.dp)).background(Surface1), contentAlignment = Alignment.Center) {
-                    Image(painterResource(icon), null, modifier = Modifier.size(50.dp), contentScale = ContentScale.Fit)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
+            Image(
+                painterResource(icon), null,
+                modifier = Modifier.size(62.dp).align(Alignment.CenterHorizontally),
+                contentScale = ContentScale.Fit
+            )
+            Spacer(Modifier.height(8.dp))
             Text(
                 if (installedVersion.isEmpty()) "Not installed" else "Installed $installedVersion",
                 color = if (installedVersion.isEmpty()) TextMuted else Mint,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             val latestVersion = versions.firstOrNull()
             val needsInstall = installedVersion.isEmpty()
@@ -1654,68 +1655,75 @@ private fun ProvidersScreen(
                 needsUpdate -> "Update latest"
                 else -> "Sign in"
             }
-            Button(
-                onClick = {
-                    when {
-                        versionsError != null -> refresh++
-                        versionsLoading || busyAction -> {}
-                        needsInstall || needsUpdate -> latestVersion?.let {
-                            launchProviderInstall(context, provider, it)
-                            installingProvider = provider
-                            installLine = "Preparing download…"
-                        }
-                        else -> onOpenTerminal(signInCommand(provider))
-                    }
-                },
-                enabled = !busyAction && !versionsLoading,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Accent,
-                    contentColor = Bg,
-                    disabledContainerColor = Surface2,
-                    disabledContentColor = TextMuted
-                )
-            ) {
-                Text(primaryText, fontWeight = FontWeight.SemiBold)
-            }
-            if (versionsError != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    versionsError!!,
-                    color = Danger,
-                    fontSize = 12.sp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
-            }
-            if (installedVersion.isNotEmpty() && needsUpdate && !busyAction) {
-                TextButton(
-                    onClick = { onOpenTerminal(signInCommand(provider)) },
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text("Sign in", color = Link, fontSize = 13.sp)
-                }
-            }
             if (installingProvider == provider) {
-                Spacer(Modifier.height(12.dp))
-                Column(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Link)
-                        Spacer(Modifier.width(9.dp))
-                        Text(
-                            installLine.ifBlank { "Installing…" },
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
+                val match = Regex("Downloaded (\\d+) MiB(?: of (\\d+) MiB)?").find(installLine)
+                val current = match?.groupValues?.get(1)?.toIntOrNull()
+                val total = match?.groupValues?.get(2)?.toIntOrNull()
+                Text(
+                    installLine.ifBlank { "Installing…" },
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+                Spacer(Modifier.height(8.dp))
+                if (current != null && total != null && total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (current.toFloat() / total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                        color = Link,
+                        trackColor = Surface3
+                    )
+                } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
                         color = Link,
                         trackColor = Surface3
                     )
+                }
+            } else {
+                Button(
+                    onClick = {
+                        when {
+                            versionsError != null -> refresh++
+                            versionsLoading || busyAction -> {}
+                            needsInstall || needsUpdate -> latestVersion?.let {
+                                launchProviderInstall(context, provider, it)
+                                installingProvider = provider
+                                installLine = "Preparing download…"
+                            }
+                            else -> onOpenTerminal(signInCommand(provider))
+                        }
+                    },
+                    enabled = !busyAction && !versionsLoading,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = Bg,
+                        disabledContainerColor = Surface2,
+                        disabledContentColor = TextMuted
+                    )
+                ) {
+                    Text(primaryText, fontWeight = FontWeight.SemiBold)
+                }
+                if (versionsError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        versionsError!!,
+                        color = Danger,
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+                if (installedVersion.isNotEmpty() && needsUpdate && !busyAction) {
+                    TextButton(
+                        onClick = { onOpenTerminal(signInCommand(provider)) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text("Sign in", color = Link, fontSize = 13.sp)
+                    }
                 }
             }
             if (removing == provider) {
@@ -1783,13 +1791,29 @@ private fun ProvidersScreen(
                     }
                 }
             }
+            TextButton(
+                onClick = { showDownloadLog = true },
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Text("Download log", color = TextMuted, fontSize = 12.sp)
+            }
             if (installedVersion.isNotEmpty() && (provider == "Codex" || provider == "OpenCode")) {
                 Spacer(Modifier.height(22.dp))
                 Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
                 Spacer(Modifier.height(4.dp))
                 UsageSection(
                     runtime, project, provider, refresh,
-                    opencodeKey = if (provider == "OpenCode") activeOpenCodeAccount?.key else null
+                    opencodeKey = if (provider == "OpenCode") activeOpenCodeAccount?.key else null,
+                    onOpenCodePlan = { detected ->
+                        val current = activeOpenCodeAccount
+                        if (current != null && current.plan.isBlank()) {
+                            val updated = accounts.map {
+                                if (it.id == current.id && it.plan.isBlank()) it.copy(plan = detected) else it
+                            }
+                            accounts = updated
+                            writeAccounts(prefs, updated)
+                        }
+                    }
                 )
             }
             if (installedVersion.isNotEmpty() && installingProvider == null) {
@@ -1852,6 +1876,38 @@ private fun ProvidersScreen(
                 refresh++
             }
         )
+    }
+    if (showDownloadLog) {
+        DownloadLogDialog(
+            context = context,
+            onDismiss = { showDownloadLog = false }
+        )
+    }
+}
+
+@Composable
+private fun DownloadLogDialog(context: Context, onDismiss: () -> Unit) {
+    val log = remember { ProviderInstallService.readDownloadLog(context).trim() }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(22.dp), color = Surface1, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+            Column(Modifier.padding(18.dp)) {
+                Text("Download log", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        log.ifEmpty { "No provider downloads yet." },
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = Mono
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Close", color = Link) }
+                }
+            }
+        }
     }
 }
 
@@ -1929,6 +1985,7 @@ private fun UsageSection(
     provider: String,
     refreshKey: Int,
     opencodeKey: String? = null,
+    onOpenCodePlan: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var loading by remember(provider) { mutableStateOf(true) }
@@ -1949,6 +2006,7 @@ private fun UsageSection(
             opencode = withContext(Dispatchers.IO) {
                 try { runtime.opencodeUsage(opencodeKey ?: "") } catch (e: Exception) { opencodeError = e.message ?: "OpenCode usage is unavailable."; null }
             }
+            if (opencode?.optJSONObject("usage") != null) onOpenCodePlan("OpenCode Go")
         }
         loading = false
     }
