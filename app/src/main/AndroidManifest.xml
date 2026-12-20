@@ -16,7 +16,7 @@
         </intent>
     </queries>
     <application android:theme="@style/PocketTheme"
-        android:label="Pocket Agents" android:icon="@drawable/ic_pocket_agents" android:usesCleartextTraffic="false"
+        android:label="${pocketLabel}" android:icon="${pocketIcon}" android:usesCleartextTraffic="false"
         android:allowBackup="false" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
