@@ -132,6 +132,11 @@ public final class MainActivity extends Activity {
     private boolean pcSessionsShowing;
     private boolean pcSessionDetailShowing;
     private boolean startTerminalWhenIdle;
+    private static final int OPENCODE_HISTORY_PAGE = 100;
+    private List<OpenCodeSessions.Entry> openCodeHistory = new ArrayList<>();
+    private String openCodeHistorySession = "";
+    private int openCodeHistoryShown;
+    private boolean renderingHistory;
     private long terminalCodexStarted;
     private String pcSessionsAddress = "";
     private String pcSessionsQuery = "";
@@ -882,14 +887,14 @@ public final class MainActivity extends Activity {
             .replace("file_change", "fileChange").replace("mcp_tool_call", "mcpToolCall");
         String title;
         String detail;
+        String status = "";
         if (agentTool) {
-            title = item.optString("name", "Agent tool");
             JSONObject input = item.optJSONObject("input");
             JSONObject state = item.optJSONObject("state");
             if (input == null && state != null) input = state.optJSONObject("input");
-            String command = input == null ? "" : input.optString("command", "");
-            detail = !command.isEmpty() ? command : input != null ? input.toString()
-                : state != null ? state.optString("status", "Tool activity") : "Tool activity";
+            status = state == null ? "" : state.optString("status", "");
+            title = prettyToolName(item.optString("name", "tool"));
+            detail = toolSummary(input, status);
         } else if (kind.equals("commandExecution")) {
             title = "Terminal command";
             detail = payload.optString("command", "");
@@ -909,23 +914,99 @@ public final class MainActivity extends Activity {
         LinearLayout card = column();
         card.setPadding(dp(12), dp(9), dp(12), dp(9));
         card.setBackground(panel(SURFACE, 14, 0));
-        TextView heading = text("◆  " + title, 13, BLUE, true);
-        card.addView(heading);
+        LinearLayout headingRow = row();
+        headingRow.setGravity(Gravity.CENTER_VERTICAL);
+        headingRow.addView(text("◆  " + title, 13, BLUE, true),
+            new LinearLayout.LayoutParams(0, -2, 1));
+        if (!status.isEmpty()) {
+            String normalized = status.toLowerCase(java.util.Locale.ROOT);
+            int statusColor = normalized.equals("error") || normalized.equals("failed")
+                ? 0xFFFF6B6B : normalized.equals("running") ? BLUE : MUTED;
+            headingRow.addView(text(status, 11, statusColor, true));
+        }
+        card.addView(headingRow);
         if (!detail.isEmpty()) {
-            TextView summary = text(detail.length() > 180 ? detail.substring(0, 177) + "…" : detail,
+            String summaryText = detail.replace('\n', ' ');
+            TextView summary = text(summaryText.length() > 180 ? summaryText.substring(0, 177) + "…" : summaryText,
                 12, MUTED, false);
             summary.setMaxLines(2);
             summary.setEllipsize(TextUtils.TruncateAt.END);
-            summary.setPadding(dp(18), dp(4), 0, 0);
+            summary.setPadding(dp(18), dp(4), dp(4), 0);
             card.addView(summary);
         }
         card.setOnClickListener(view -> showToolDetails(title, item));
         card.setFocusable(true);
-        group.addView(card, new LinearLayout.LayoutParams(-2, -2));
+        group.addView(card, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(6);
         chat.addView(group, params);
-        if (!terminal && !usage) chatScroll.post(() -> chatScroll.smoothScrollTo(0, chat.getHeight()));
+        if (!renderingHistory && !terminal && !usage) chatScroll.post(() -> chatScroll.smoothScrollTo(0, chat.getHeight()));
+    }
+
+    private static String prettyToolName(String name) {
+        String key = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        switch (key) {
+            case "shell":
+            case "bash":
+            case "terminal":
+            case "execute":
+                return "Terminal command";
+            case "read":
+            case "read_file":
+                return "Read file";
+            case "write":
+            case "write_file":
+                return "Write file";
+            case "edit":
+            case "edit_file":
+            case "apply_patch":
+            case "patch":
+                return "Edit file";
+            case "grep":
+            case "search":
+                return "Search";
+            case "glob":
+            case "find":
+            case "list":
+            case "ls":
+                return "Find files";
+            case "webfetch":
+            case "web_fetch":
+            case "fetch":
+                return "Fetch page";
+            case "websearch":
+            case "web_search":
+                return "Web search";
+            case "task":
+            case "agent":
+            case "subagent":
+                return "Subagent";
+            case "todowrite":
+            case "todo_write":
+                return "Update todo list";
+            case "todoread":
+            case "todo_read":
+                return "Read todo list";
+            case "question":
+                return "Question";
+            default:
+                if (key.isEmpty()) return "Tool";
+                return Character.toUpperCase(key.charAt(0)) + key.substring(1).replace('_', ' ');
+        }
+    }
+
+    private static String toolSummary(JSONObject input, String fallback) {
+        if (input != null) {
+            String command = input.optString("command", "");
+            if (!command.isEmpty()) return command;
+            for (String key : new String[]{"filePath", "file_path", "path", "file", "url", "pattern",
+                "query", "description", "prompt"}) {
+                String value = input.optString(key, "");
+                if (!value.isEmpty()) return value;
+            }
+            return input.toString();
+        }
+        return fallback == null || fallback.isEmpty() ? "Tool activity" : fallback;
     }
 
     private void showToolDetails(String title, JSONObject item) {
@@ -955,6 +1036,10 @@ public final class MainActivity extends Activity {
                             if (!text.isEmpty()) details.append("\n\n").append(text);
                         }
                     }
+                    JSONObject metadata = state.optJSONObject("metadata");
+                    if (metadata != null && metadata.has("exit")) {
+                        details.append("\n\nExit code: ").append(metadata.optInt("exit"));
+                    }
                 }
             } else {
                 details.append(payload.optString("type").replaceAll("([a-z])([A-Z])", "$1 $2"));
@@ -983,7 +1068,7 @@ public final class MainActivity extends Activity {
     private void message(boolean user, String value, boolean animate, List<Attachment> attachments) {
         if (value.isEmpty()) return;
         empty.setVisibility(View.GONE);
-        if (chat.getChildCount() > 120) chat.removeViewAt(1);
+        if (!renderingHistory && chat.getChildCount() > 120) chat.removeViewAt(1);
         LinearLayout group = row();
         group.setGravity(user ? Gravity.END : Gravity.START);
         TextView body = text("", 16, TEXT, false);
@@ -1353,7 +1438,7 @@ public final class MainActivity extends Activity {
             if (!sessionId.isEmpty()) {
                 List<OpenCodeSessions.Entry> entries = openCodeSessions.entries(sessionId);
                 if (!entries.isEmpty()) {
-                    renderOpenCodeEntries(entries);
+                    showOpenCodeHistory(sessionId, entries, true);
                     return;
                 }
             }
@@ -1382,28 +1467,67 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void renderOpenCodeEntries(List<OpenCodeSessions.Entry> entries) {
-        for (OpenCodeSessions.Entry entry : entries) {
-            if (entry.kind == OpenCodeSessions.Entry.USER) {
-                message(true, entry.text, false, new ArrayList<>());
-                appendLog("\n> " + entry.text + "\n");
-            } else if (entry.kind == OpenCodeSessions.Entry.ASSISTANT) {
-                message(false, entry.text, false, new ArrayList<>());
-                appendLog("\nOpenCode: " + entry.text + "\n");
-            } else if (entry.kind == OpenCodeSessions.Entry.THINKING) {
-                if (showToolActivity) addThinking(entry.text);
-            } else if (entry.kind == OpenCodeSessions.Entry.TOOL) {
-                if (!showToolActivity) continue;
-                try {
-                    JSONObject item = new JSONObject().put("type", "agentTool")
-                        .put("name", entry.toolName)
-                        .put("input", entry.toolInput == null ? JSONObject.NULL : entry.toolInput)
-                        .put("state", entry.toolState == null ? JSONObject.NULL : entry.toolState);
-                    addToolActivity(item);
-                } catch (Exception ignored) {}
-            }
+    private void showOpenCodeHistory(String sessionId, List<OpenCodeSessions.Entry> entries,
+                                     boolean scrollToBottom) {
+        openCodeHistorySession = sessionId;
+        openCodeHistory = entries == null ? new ArrayList<>() : entries;
+        openCodeHistoryShown = Math.min(OPENCODE_HISTORY_PAGE, openCodeHistory.size());
+        renderOpenCodeHistoryPage(scrollToBottom);
+    }
+
+    private void renderOpenCodeHistoryPage(boolean scrollToBottom) {
+        clearConversation();
+        appendLog("[opencode session " + openCodeHistorySession + "]\n");
+        int total = openCodeHistory.size();
+        if (total == 0) return;
+        empty.setVisibility(View.GONE);
+        int start = Math.max(0, total - openCodeHistoryShown);
+        renderingHistory = true;
+        try {
+            if (start > 0) addLoadEarlierRow(start);
+            for (int i = start; i < total; i++) renderOpenCodeEntry(openCodeHistory.get(i));
+        } finally {
+            renderingHistory = false;
         }
-        chatScroll.post(() -> chatScroll.scrollTo(0, chat.getHeight()));
+        chatScroll.post(() -> chatScroll.scrollTo(0, scrollToBottom ? chat.getHeight() : 0));
+    }
+
+    private void addLoadEarlierRow(int remaining) {
+        LinearLayout group = row();
+        group.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView load = text("Load earlier (" + remaining + " more)", 13, BLUE, true);
+        load.setPadding(dp(14), dp(10), dp(14), dp(10));
+        load.setBackground(panel(SURFACE, 14, 0));
+        load.setOnClickListener(view -> {
+            openCodeHistoryShown = Math.min(openCodeHistory.size(),
+                openCodeHistoryShown + OPENCODE_HISTORY_PAGE);
+            renderOpenCodeHistoryPage(false);
+        });
+        group.addView(load);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(10);
+        chat.addView(group, params);
+    }
+
+    private void renderOpenCodeEntry(OpenCodeSessions.Entry entry) {
+        if (entry.kind == OpenCodeSessions.Entry.USER) {
+            message(true, entry.text, false, new ArrayList<>());
+            appendLog("\n> " + entry.text + "\n");
+        } else if (entry.kind == OpenCodeSessions.Entry.ASSISTANT) {
+            message(false, entry.text, false, new ArrayList<>());
+            appendLog("\nOpenCode: " + entry.text + "\n");
+        } else if (entry.kind == OpenCodeSessions.Entry.THINKING) {
+            if (showToolActivity) addThinking(entry.text);
+        } else if (entry.kind == OpenCodeSessions.Entry.TOOL) {
+            if (!showToolActivity) return;
+            try {
+                JSONObject item = new JSONObject().put("type", "agentTool")
+                    .put("name", entry.toolName)
+                    .put("input", entry.toolInput == null ? JSONObject.NULL : entry.toolInput)
+                    .put("state", entry.toolState == null ? JSONObject.NULL : entry.toolState);
+                addToolActivity(item);
+            } catch (Exception ignored) {}
+        }
     }
 
     private void addThinking(String value) {
@@ -1548,6 +1672,9 @@ public final class MainActivity extends Activity {
             preferences.edit().remove(agentSessionKey()).apply();
             try { Files.deleteIfExists(agentHistoryFile().toPath()); } catch (IOException ignored) {}
         }
+        openCodeHistory = new ArrayList<>();
+        openCodeHistorySession = "";
+        openCodeHistoryShown = 0;
         clearConversation();
         showMode(false, false);
     }
@@ -1662,9 +1789,7 @@ public final class MainActivity extends Activity {
                     agentEffort = preferences.getString("agent_effort:" + agent, "");
                 }
                 preferences.edit().putString(agentSessionKey("OpenCode"), item.id).apply();
-                clearConversation();
-                appendLog("[opencode session " + item.id + "]\n");
-                renderOpenCodeEntries(entries);
+                showOpenCodeHistory(item.id, entries, true);
                 showMode(false, true);
                 updateSend();
             };

@@ -9,8 +9,6 @@ import org.json.JSONObject;
 
 /** Reads OpenCode sessions and messages from OpenCode's own SQLite database. */
 final class OpenCodeSessions {
-    private static final int MAX_ENTRIES = 200;
-
     static final class Session {
         final String id;
         final String title;
@@ -148,9 +146,6 @@ final class OpenCodeSessions {
         } finally {
             if (cursor != null) cursor.close();
             if (db != null) db.close();
-        }
-        if (entries.size() > MAX_ENTRIES) {
-            return new ArrayList<>(entries.subList(entries.size() - MAX_ENTRIES, entries.size()));
         }
         return entries;
     }
