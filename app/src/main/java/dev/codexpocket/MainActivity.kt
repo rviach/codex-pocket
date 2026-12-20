@@ -65,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,11 +85,15 @@ import org.json.JSONObject
 
 enum class Screen { Chat, Projects, Terminal, Providers, Settings }
 
+private data class ProviderInfo(val name: String, val icon: Int, val installable: Boolean = true)
+
 private val PROVIDERS = listOf(
-    Triple("Codex", R.drawable.ic_openai_provider, "OpenAI Codex CLI"),
-    Triple("Claude Code", R.drawable.ic_claude_provider, "Anthropic Claude Code"),
-    Triple("OpenCode", R.drawable.ic_opencode_provider, "OpenCode"),
-    Triple("Antigravity", R.drawable.ic_antigravity_provider, "Google Antigravity")
+    ProviderInfo("Codex", R.drawable.ic_openai_provider),
+    ProviderInfo("Claude Code", R.drawable.ic_claude_provider),
+    ProviderInfo("OpenCode", R.drawable.ic_opencode_provider),
+    ProviderInfo("Antigravity", R.drawable.ic_antigravity_provider),
+    ProviderInfo("GitHub Copilot", R.drawable.ic_githubcopilot_provider, false),
+    ProviderInfo("Grok", R.drawable.ic_grok_provider, false)
 )
 
 class MainActivity : ComponentActivity() {
@@ -1348,7 +1353,6 @@ private fun ProvidersScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var installed by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selected by remember { mutableStateOf<String?>(null) }
-    var usageProvider by remember { mutableStateOf<String?>(null) }
     var versions by remember { mutableStateOf<List<String>>(emptyList()) }
     var versionsLoading by remember { mutableStateOf(false) }
     var versionsError by remember { mutableStateOf<String?>(null) }
@@ -1360,11 +1364,18 @@ private fun ProvidersScreen(
 
     LaunchedEffect(refresh) {
         installed = withContext(Dispatchers.IO) {
-            PROVIDERS.associate { it.first to runtime.installedProviderVersion(it.first) }
+            PROVIDERS.filter { it.installable }.associate { it.name to runtime.installedProviderVersion(it.name) }
         }
     }
     LaunchedEffect(selected, refresh) {
         val p = selected ?: return@LaunchedEffect
+        val info = PROVIDERS.firstOrNull { it.name == p }
+        if (info == null || !info.installable) {
+            versions = emptyList()
+            versionsLoading = false
+            versionsError = null
+            return@LaunchedEffect
+        }
         versionsLoading = true
         versionsError = null
         try {
@@ -1410,9 +1421,11 @@ private fun ProvidersScreen(
             })
             DividerLine()
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                PROVIDERS.forEach { (name, icon, _) ->
-                    val version = installed[name] ?: ""
-                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                PROVIDERS.forEach { info ->
+                    val name = info.name
+                    val icon = info.icon
+                    val version = if (info.installable) installed[name] ?: "" else ""
+                    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = Surface1,
@@ -1433,24 +1446,11 @@ private fun ProvidersScreen(
                                 }
                                 Spacer(Modifier.width(14.dp))
                                 Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Pill(if (version.isEmpty()) "Get" else "v$version", Surface2, if (version.isEmpty()) TextPrimary else Mint)
-                            }
-                        }
-                        if (name == "Codex" || name == "OpenCode") {
-                            TextButton(
-                                onClick = { usageProvider = if (usageProvider == name) null else name },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.padding(start = 2.dp).height(34.dp)
-                            ) {
-                                Text(
-                                    if (usageProvider == name) "Hide usage" else "Show usage",
-                                    color = Link,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            if (usageProvider == name) {
-                                UsageSection(runtime, project, name, refresh, Modifier.padding(bottom = 6.dp))
+                                when {
+                                    !info.installable -> Pill("Soon", Surface2, TextMuted)
+                                    version.isEmpty() -> Pill("Get", Surface2, TextPrimary)
+                                    else -> Pill("v$version", Surface2, Mint)
+                                }
                             }
                         }
                     }
@@ -1461,10 +1461,48 @@ private fun ProvidersScreen(
     }
 
     val provider = selected!!
-    val icon = PROVIDERS.first { it.first == provider }.second
-    val installedVersion = installed[provider] ?: ""
+    val providerInfo = PROVIDERS.first { it.name == provider }
+    val icon = providerInfo.icon
+    val installedVersion = if (providerInfo.installable) installed[provider] ?: "" else ""
+    if (!providerInfo.installable) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader(provider, onBack = { selected = null })
+            DividerLine()
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(52.dp))
+                Box(Modifier.size(92.dp).clip(RoundedCornerShape(26.dp)).background(Surface1), contentAlignment = Alignment.Center) {
+                    Image(painterResource(icon), null, modifier = Modifier.size(54.dp), contentScale = ContentScale.Fit)
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(provider, color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Pill("Coming soon", Surface2, TextSecondary)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Frontend preview only. CLI install, sign-in and usage for ${provider} are not wired yet.",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(provider, onBack = { selected = null })
+        ScreenHeader(provider, onBack = { selected = null }, trailing = {
+            IconButton(onClick = { refresh++ }) {
+                Icon(
+                    painterResource(R.drawable.ic_refresh_clean),
+                    contentDescription = "Refresh",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        })
         DividerLine()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1490,6 +1528,12 @@ private fun ProvidersScreen(
                 ) {
                     Text("Sign in", fontWeight = FontWeight.SemiBold)
                 }
+            }
+            if (installedVersion.isNotEmpty() && (provider == "Codex" || provider == "OpenCode")) {
+                Spacer(Modifier.height(18.dp))
+                Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
+                Spacer(Modifier.height(6.dp))
+                UsageSection(runtime, project, provider, refresh)
             }
             Spacer(Modifier.height(16.dp))
             if (installingProvider == provider) {
