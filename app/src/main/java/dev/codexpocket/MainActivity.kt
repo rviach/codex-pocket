@@ -1017,9 +1017,8 @@ private fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ThinkingCard(text: String, onClick: () -> Unit) {
     Surface(
-        color = Surface1.copy(alpha = .6f),
+        color = Surface1,
         shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .55f)),
         modifier = Modifier.widthIn(max = 360.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
     ) {
         Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
@@ -1054,7 +1053,6 @@ private fun ToolCard(entry: OpenCodeSessions.Entry, onClick: () -> Unit) {
     Surface(
         color = Surface1,
         shape = RoundedCornerShape(15.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .85f)),
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).clickable(onClick = onClick)
     ) {
         Row(Modifier.padding(start = 11.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1350,7 +1348,7 @@ private fun ProvidersScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var installed by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selected by remember { mutableStateOf<String?>(null) }
-    var usageExpanded by remember { mutableStateOf(false) }
+    var usageProvider by remember { mutableStateOf<String?>(null) }
     var versions by remember { mutableStateOf<List<String>>(emptyList()) }
     var versionsLoading by remember { mutableStateOf(false) }
     var versionsError by remember { mutableStateOf<String?>(null) }
@@ -1414,55 +1412,48 @@ private fun ProvidersScreen(
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 PROVIDERS.forEach { (name, icon, _) ->
                     val version = installed[name] ?: ""
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Surface1,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .7f)),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(20.dp)).clickable {
-                            selected = name
+                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Surface1,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable {
+                                selected = name
+                            }
+                        ) {
+                            Row(Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Surface2),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        painterResource(icon), null,
+                                        modifier = Modifier.size(30.dp),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Pill(if (version.isEmpty()) "Get" else "v$version", Surface2, if (version.isEmpty()) TextPrimary else Mint)
+                            }
                         }
-                    ) {
-                        Row(Modifier.padding(horizontal = 15.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Surface2),
-                                contentAlignment = Alignment.Center
+                        if (name == "Codex" || name == "OpenCode") {
+                            TextButton(
+                                onClick = { usageProvider = if (usageProvider == name) null else name },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.padding(start = 2.dp).height(34.dp)
                             ) {
-                                Image(
-                                    painterResource(icon), null,
-                                    modifier = Modifier.size(30.dp),
-                                    contentScale = ContentScale.Fit
-                                )
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (version.isEmpty()) "Not installed" else "Installed v$version",
-                                    color = if (version.isEmpty()) TextMuted else TextSecondary,
-                                    fontSize = 12.sp
+                                    if (usageProvider == name) "Hide usage" else "Show usage",
+                                    color = Link,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                            Pill(if (version.isEmpty()) "Get" else "v$version", if (version.isEmpty()) AccentSoft else Surface2, if (version.isEmpty()) TextPrimary else Mint)
+                            if (usageProvider == name) {
+                                UsageSection(runtime, project, name, refresh, Modifier.padding(bottom = 6.dp))
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { usageExpanded = !usageExpanded }
-                        .padding(horizontal = 6.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text(if (usageExpanded) "Tap to collapse" else "Limits and remaining quota", color = TextMuted, fontSize = 12.sp)
-                    }
-                    Text(if (usageExpanded) "⌃" else "⌄", color = TextSecondary, fontSize = 21.sp)
-                }
-                if (usageExpanded) {
-                    UsageSection(runtime, project, refresh)
                 }
             }
         }
@@ -1528,9 +1519,8 @@ private fun ProvidersScreen(
                 else -> versions.forEach { version ->
                     val current = version == installedVersion
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(15.dp),
                         color = if (current) AccentSoft else Surface1,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (current) Accent.copy(alpha = .4f) else Stroke.copy(alpha = .6f)),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1588,75 +1578,76 @@ private fun signInCommand(provider: String): String = when (provider) {
 private fun UsageSection(
     runtime: LocalRuntime,
     project: File,
-    refreshKey: Int
+    provider: String,
+    refreshKey: Int,
+    modifier: Modifier = Modifier
 ) {
-    var loading by remember { mutableStateOf(true) }
-    var codex by remember { mutableStateOf<JSONObject?>(null) }
-    var codexError by remember { mutableStateOf<String?>(null) }
-    var opencode by remember { mutableStateOf<JSONObject?>(null) }
-    var opencodeError by remember { mutableStateOf<String?>(null) }
+    var loading by remember(provider) { mutableStateOf(true) }
+    var codex by remember(provider) { mutableStateOf<JSONObject?>(null) }
+    var codexError by remember(provider) { mutableStateOf<String?>(null) }
+    var opencode by remember(provider) { mutableStateOf<JSONObject?>(null) }
+    var opencodeError by remember(provider) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(provider, refreshKey) {
         loading = true
-        codexError = null
-        opencodeError = null
-        codex = withContext(Dispatchers.IO) {
-            try { runtime.rateLimits(project) } catch (e: Exception) { codexError = e.message ?: "Codex usage is unavailable."; null }
-        }
-        opencode = withContext(Dispatchers.IO) {
-            try { runtime.opencodeUsage() } catch (e: Exception) { opencodeError = e.message ?: "OpenCode usage is unavailable."; null }
+        if (provider == "Codex") {
+            codexError = null
+            codex = withContext(Dispatchers.IO) {
+                try { runtime.rateLimits(project) } catch (e: Exception) { codexError = e.message ?: "Codex usage is unavailable."; null }
+            }
+        } else {
+            opencodeError = null
+            opencode = withContext(Dispatchers.IO) {
+                try { runtime.opencodeUsage() } catch (e: Exception) { opencodeError = e.message ?: "OpenCode usage is unavailable."; null }
+            }
         }
         loading = false
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        Text("Live usage from your connected accounts", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+    Column(modifier.fillMaxWidth()) {
         if (loading) {
-            Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Link)
-                Spacer(Modifier.width(10.dp))
-                Text("Loading usage limits…", color = TextSecondary, fontSize = 13.sp)
+            Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Link)
+                Spacer(Modifier.width(9.dp))
+                Text("Loading usage…", color = TextSecondary, fontSize = 12.sp)
+            }
+        } else if (provider == "Codex") {
+            val cErr = codexError
+            if (cErr != null) {
+                NoteCard(cErr)
+            } else {
+                var snapshot = codex?.optJSONObject("rateLimits")
+                if (snapshot == null) snapshot = codex?.optJSONObject("rateLimitsByLimitId")?.optJSONObject("codex")
+                if (snapshot == null) NoteCard("Codex usage limits are unavailable for this account.")
+                else {
+                    val plan = snapshot.optString("planType", "")
+                    if (plan.isNotEmpty() && plan != "null") NoteCard("Plan: $plan")
+                    UsageWindowCard("Short window", snapshot.optJSONObject("primary"))
+                    UsageWindowCard("Long window", snapshot.optJSONObject("secondary"))
+                    if (snapshot.optBoolean("spendControlReached")) NoteCard("The account's usage limit has been reached.")
+                }
+            }
+        } else {
+            val oErr = opencodeError
+            if (oErr != null) {
+                NoteCard(oErr)
+            } else {
+                val usage = opencode?.optJSONObject("usage")
+                if (usage == null) NoteCard("OpenCode usage limits are unavailable for this account.")
+                else {
+                    OpenCodeMeterCard("5-hour window", usage.optJSONObject("rolling"))
+                    OpenCodeMeterCard("Weekly window", usage.optJSONObject("weekly"))
+                    OpenCodeMeterCard("Monthly window", usage.optJSONObject("monthly"))
+                }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        SectionLabel("CODEX", Modifier.padding(4.dp, 10.dp, 0.dp, 6.dp))
-        val cErr = codexError
-        if (cErr != null) {
-            NoteCard(cErr)
-        } else if (codex != null) {
-            var snapshot = codex!!.optJSONObject("rateLimits")
-            if (snapshot == null) snapshot = codex!!.optJSONObject("rateLimitsByLimitId")?.optJSONObject("codex")
-            if (snapshot == null) NoteCard("Codex usage limits are unavailable for this account.")
-            else {
-                val plan = snapshot.optString("planType", "")
-                if (plan.isNotEmpty() && plan != "null") NoteCard("Plan: $plan")
-                UsageWindowCard("Short window", snapshot.optJSONObject("primary"))
-                UsageWindowCard("Long window", snapshot.optJSONObject("secondary"))
-                if (snapshot.optBoolean("spendControlReached")) NoteCard("The account's usage limit has been reached.")
-            }
-        } else if (!loading) NoteCard("Codex usage is unavailable.")
-
-        SectionLabel("OPENCODE GO", Modifier.padding(4.dp, 16.dp, 0.dp, 6.dp))
-        val oErr = opencodeError
-        if (oErr != null) {
-            NoteCard(oErr)
-        } else if (opencode != null) {
-            val usage = opencode!!.optJSONObject("usage")
-            if (usage == null) NoteCard("OpenCode usage limits are unavailable for this account.")
-            else {
-                OpenCodeMeterCard("5-hour window", usage.optJSONObject("rolling"))
-                OpenCodeMeterCard("Weekly window", usage.optJSONObject("weekly"))
-                OpenCodeMeterCard("Monthly window", usage.optJSONObject("monthly"))
-            }
-        } else if (!loading) NoteCard("OpenCode usage is unavailable.")
-        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
 private fun NoteCard(message: String) {
-    RoundedPanel(Modifier.fillMaxWidth().padding(vertical = 5.dp), Surface1.copy(alpha = .7f), true, 16.dp) {
-        Text(message, color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+    RoundedPanel(Modifier.fillMaxWidth().padding(vertical = 4.dp), Surface1, false, 14.dp) {
+        Text(message, color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }
 
@@ -1670,18 +1661,18 @@ private fun UsageWindowCard(title: String, window: JSONObject?) {
         else -> "$minutes minute window"
     }
     val used = window.optInt("usedPercent", -1)
-    RoundedPanel(Modifier.fillMaxWidth().padding(top = 10.dp), Surface1, true, 19.dp) {
+    RoundedPanel(Modifier.fillMaxWidth().padding(top = 8.dp), Surface1, false, 17.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text(if (used < 0) "—" else "$used%", color = Link, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(if (used < 0) "—" else "$used%", color = Link, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(4.dp))
         Text(period, color = TextMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         if (used >= 0) {
             LinearProgressIndicator(
                 progress = { used / 100f },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(6.dp)),
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(5.dp)),
                 color = Link,
                 trackColor = Surface3
             )
@@ -1700,18 +1691,20 @@ private fun OpenCodeMeterCard(title: String, meter: JSONObject?) {
     val percent = meter.optInt("percent", -1)
     val limited = meter.optString("status", "") == "rate-limited"
     val accent = if (limited) Danger else Link
-    RoundedPanel(Modifier.fillMaxWidth().padding(top = 10.dp), Surface1, true, 19.dp) {
+    RoundedPanel(Modifier.fillMaxWidth().padding(top = 8.dp), Surface1, false, 17.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text(if (percent < 0) "—" else "$percent%", color = accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(if (percent < 0) "—" else "$percent%", color = accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(4.dp))
-        Text(if (limited) "Limit reached" else "Available", color = if (limited) accent else TextMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(10.dp))
+        if (limited) {
+            Spacer(Modifier.height(3.dp))
+            Text("Limit reached", color = accent, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(9.dp))
         if (percent >= 0) {
             LinearProgressIndicator(
                 progress = { percent.coerceIn(0, 100) / 100f },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(6.dp)),
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(5.dp)),
                 color = accent,
                 trackColor = Surface3
             )
