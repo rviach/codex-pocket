@@ -1,10 +1,12 @@
 package dev.codexpocket;
 
+import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.json.JSONObject;
 
 /** Reads OpenCode sessions and messages from OpenCode's own SQLite database. */
@@ -148,5 +150,77 @@ final class OpenCodeSessions {
             if (db != null) db.close();
         }
         return entries;
+    }
+
+    static final class Credential {
+        final String label;
+        final String key;
+        final int active;
+
+        Credential(String label, String key, int active) {
+            this.label = label == null ? "" : label;
+            this.key = key == null ? "" : key;
+            this.active = active;
+        }
+    }
+
+    List<Credential> credentials() {
+        List<Credential> result = new ArrayList<>();
+        SQLiteDatabase db = null;
+        Cursor cursor = null;
+        try {
+            if (!database.isFile()) return result;
+            db = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            cursor = db.rawQuery("select label, value, active from credential where integration_id = 'opencode'"
+                + " order by active desc, time_updated desc", null);
+            while (cursor.moveToNext()) {
+                String label = cursor.isNull(0) ? "" : cursor.getString(0);
+                JSONObject value = SessionHistory.parse(cursor.isNull(1) ? "" : cursor.getString(1));
+                String key = value == null ? "" : value.optString("key", "");
+                result.add(new Credential(label, key, cursor.getInt(2)));
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) cursor.close();
+            if (db != null) db.close();
+        }
+        return result;
+    }
+
+    void activateCredential(String key, String label) {
+        if (key == null || key.trim().isEmpty()) return;
+        SQLiteDatabase db = null;
+        try {
+            if (!database.isFile()) return;
+            db = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+            db.execSQL("update credential set active = 0 where integration_id = 'opencode'");
+            String matchedId = null;
+            try (Cursor cursor = db.rawQuery("select id, value from credential where integration_id = 'opencode'", null)) {
+                while (cursor.moveToNext()) {
+                    JSONObject value = SessionHistory.parse(cursor.isNull(1) ? "" : cursor.getString(1));
+                    if (value != null && key.equals(value.optString("key", ""))) {
+                        matchedId = cursor.getString(0);
+                        break;
+                    }
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (matchedId != null) {
+                db.execSQL("update credential set active = 1, time_updated = ? where id = ?", new Object[]{now, matchedId});
+            } else {
+                ContentValues values = new ContentValues();
+                values.put("id", "cred_" + UUID.randomUUID().toString().replace("-", ""));
+                values.put("integration_id", "opencode");
+                values.put("label", label == null || label.trim().isEmpty() ? "OpenCode" : label.trim());
+                values.put("value", new JSONObject().put("type", "key").put("key", key.trim()).toString());
+                values.put("active", 1);
+                values.put("time_created", now);
+                values.put("time_updated", now);
+                db.insert("credential", null, values);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (db != null) db.close();
+        }
     }
 }

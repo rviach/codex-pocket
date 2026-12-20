@@ -76,6 +76,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -389,6 +390,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     runtime = runtime,
                     project = project,
                     context = context,
+                    prefs = prefs,
                     onMenu = { scope.launch { drawerState.open() } },
                     onOpenTerminal = { command ->
                         terminalCommand = command
@@ -413,6 +415,87 @@ private fun appVersion(context: Context): String = try {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.9.0"
 } catch (e: Exception) {
     "0.9.0"
+}
+
+private data class Account(
+    val id: String,
+    val provider: String,
+    val label: String,
+    val plan: String,
+    val key: String,
+    val active: Boolean
+)
+
+private fun readAccounts(prefs: SharedPreferences): MutableList<Account> {
+    val result = mutableListOf<Account>()
+    try {
+        val array = JSONArray(prefs.getString("accounts_v1", "[]") ?: "[]")
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            result.add(
+                Account(
+                    id = o.optString("id", UUID.randomUUID().toString()),
+                    provider = o.optString("provider", "OpenCode"),
+                    label = o.optString("label", "Account"),
+                    plan = o.optString("plan", ""),
+                    key = o.optString("key", ""),
+                    active = o.optBoolean("active", false)
+                )
+            )
+        }
+    } catch (e: Exception) {
+    }
+    return result
+}
+
+private fun writeAccounts(prefs: SharedPreferences, accounts: List<Account>) {
+    val array = JSONArray()
+    accounts.forEach { a ->
+        array.put(
+            JSONObject()
+                .put("id", a.id)
+                .put("provider", a.provider)
+                .put("label", a.label)
+                .put("plan", a.plan)
+                .put("key", a.key)
+                .put("active", a.active)
+        )
+    }
+    prefs.edit().putString("accounts_v1", array.toString()).apply()
+}
+
+private fun loadProviderManifest(context: Context): Map<String, String> {
+    val result = mutableMapOf<String, String>()
+    fun parse(json: String) {
+        try {
+            val providers = JSONObject(json).optJSONObject("providers") ?: return
+            val keys = providers.keys()
+            while (keys.hasNext()) {
+                val name = keys.next()
+                val version = providers.optJSONObject(name)?.optString("version", "")?.trim() ?: ""
+                if (version.isNotEmpty()) result[name] = version
+            }
+        } catch (e: Exception) {
+        }
+    }
+    try {
+        context.assets.open("providers.json").bufferedReader().use { parse(it.readText()) }
+    } catch (e: Exception) {
+    }
+    try {
+        val connection = java.net.URL("https://raw.githubusercontent.com/rviach/codex-pocket/main/providers.json")
+            .openConnection() as java.net.HttpURLConnection
+        connection.connectTimeout = 2500
+        connection.readTimeout = 2500
+        connection.setRequestProperty("User-Agent", "Pocket-Agents")
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        if (connection.responseCode == 200) {
+            connection.inputStream.bufferedReader().use { parse(it.readText()) }
+        }
+        connection.disconnect()
+    } catch (e: Exception) {
+    }
+    return result
 }
 
 @Composable
@@ -1347,6 +1430,7 @@ private fun ProvidersScreen(
     runtime: LocalRuntime,
     project: File,
     context: Context,
+    prefs: SharedPreferences,
     onMenu: () -> Unit,
     onOpenTerminal: (String?) -> Unit
 ) {
@@ -1359,15 +1443,46 @@ private fun ProvidersScreen(
     var installingProvider by remember { mutableStateOf<String?>(null) }
     var installLine by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<String?>(null) }
+    var manifest by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var manifestLoaded by remember { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf<List<Account>>(readAccounts(prefs)) }
+    var showAddAccount by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<Account?>(null) }
+    val openCodeStore = remember { OpenCodeSessions(runtime.agentHome()) }
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     LaunchedEffect(refresh) {
-        installed = withContext(Dispatchers.IO) {
-            PROVIDERS.filter { it.installable }.associate { it.name to runtime.installedProviderVersion(it.name) }
+        val loaded = withContext(Dispatchers.IO) {
+            val installedNow = PROVIDERS.filter { it.installable }
+                .associate { it.name to runtime.installedProviderVersion(it.name) }
+            Pair(installedNow, loadProviderManifest(context))
+        }
+        installed = loaded.first
+        manifest = loaded.second
+        manifestLoaded = true
+    }
+    LaunchedEffect(Unit) {
+        if (accounts.none { it.provider == "OpenCode" }) {
+            val credentials = withContext(Dispatchers.IO) { openCodeStore.credentials() }
+            if (credentials.isNotEmpty()) {
+                val seeded = credentials.mapIndexed { index, credential ->
+                    Account(
+                        id = UUID.randomUUID().toString(),
+                        provider = "OpenCode",
+                        label = credential.label.ifBlank { "OpenCode ${index + 1}" },
+                        plan = "",
+                        key = credential.key,
+                        active = credential.active == 1
+                    )
+                }.toMutableList()
+                if (seeded.none { it.active }) seeded[0] = seeded[0].copy(active = true)
+                accounts = seeded
+                writeAccounts(prefs, seeded)
+            }
         }
     }
-    LaunchedEffect(selected, refresh) {
+    LaunchedEffect(selected, refresh, manifestLoaded) {
         val p = selected ?: return@LaunchedEffect
         val info = PROVIDERS.firstOrNull { it.name == p }
         if (info == null || !info.installable) {
@@ -1376,10 +1491,18 @@ private fun ProvidersScreen(
             versionsError = null
             return@LaunchedEffect
         }
+        val pinned = manifest[p]
+        if (!pinned.isNullOrBlank()) {
+            versions = listOf(pinned)
+            versionsLoading = false
+            versionsError = null
+            return@LaunchedEffect
+        }
+        if (!manifestLoaded) return@LaunchedEffect
         versionsLoading = true
         versionsError = null
         try {
-            versions = withContext(Dispatchers.IO) { runtime.providerVersions(p) }
+            versions = withContext(Dispatchers.IO) { runtime.providerVersions(p).take(1) }
         } catch (e: Exception) {
             versions = emptyList()
             versionsError = e.message ?: "Could not load versions."
@@ -1604,11 +1727,70 @@ private fun ProvidersScreen(
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
             }
+            val activeOpenCodeAccount = accounts.firstOrNull { it.provider == "OpenCode" && it.active }
+                ?: accounts.firstOrNull { it.provider == "OpenCode" }
+            if (provider == "OpenCode" && installedVersion.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Accounts", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { editingAccount = null; showAddAccount = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("+ Add", color = Link, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                val openCodeAccounts = accounts.filter { it.provider == "OpenCode" }
+                openCodeAccounts.forEach { acc ->
+                    val active = acc.id == activeOpenCodeAccount?.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Surface2 else Color.Transparent)
+                            .clickable {
+                                val updated = accounts.map {
+                                    if (it.provider == "OpenCode") it.copy(active = it.id == acc.id) else it
+                                }
+                                accounts = updated
+                                writeAccounts(prefs, updated)
+                                if (acc.key.isNotBlank()) openCodeStore.activateCredential(acc.key, acc.label)
+                                refresh++
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(acc.label, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                acc.plan.ifBlank { "No plan" },
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        TextButton(
+                            onClick = { editingAccount = acc; showAddAccount = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text("Edit", color = TextMuted, fontSize = 12.sp)
+                        }
+                        if (active) Text("✓", color = Link, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             if (installedVersion.isNotEmpty() && (provider == "Codex" || provider == "OpenCode")) {
                 Spacer(Modifier.height(22.dp))
                 Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
                 Spacer(Modifier.height(4.dp))
-                UsageSection(runtime, project, provider, refresh)
+                UsageSection(
+                    runtime, project, provider, refresh,
+                    opencodeKey = if (provider == "OpenCode") activeOpenCodeAccount?.key else null
+                )
             }
             if (installedVersion.isNotEmpty() && installingProvider == null) {
                 Spacer(Modifier.height(18.dp))
@@ -1630,6 +1812,99 @@ private fun ProvidersScreen(
             }
         }
     }
+    if (showAddAccount) {
+        AccountDialog(
+            initial = editingAccount,
+            onDismiss = { showAddAccount = false; editingAccount = null },
+            onSave = { label, plan, key ->
+                val editing = editingAccount
+                if (editing != null) {
+                    val updated = accounts.map {
+                        if (it.id == editing.id) it.copy(label = label, plan = plan, key = key) else it
+                    }
+                    accounts = updated
+                    writeAccounts(prefs, updated)
+                    val changed = updated.firstOrNull { it.id == editing.id }
+                    if (changed != null && changed.active && changed.key.isNotBlank()) {
+                        openCodeStore.activateCredential(changed.key, changed.label)
+                    }
+                } else {
+                    val makeActive = accounts.none { it.provider == "OpenCode" && it.active }
+                    val created = Account(
+                        id = UUID.randomUUID().toString(),
+                        provider = "OpenCode",
+                        label = label.ifBlank { "OpenCode account" },
+                        plan = plan,
+                        key = key,
+                        active = makeActive
+                    )
+                    val updated = (if (makeActive) accounts.map {
+                        if (it.provider == "OpenCode") it.copy(active = false) else it
+                    } else accounts) + created
+                    accounts = updated
+                    writeAccounts(prefs, updated)
+                    if (created.active && created.key.isNotBlank()) {
+                        openCodeStore.activateCredential(created.key, created.label)
+                    }
+                }
+                showAddAccount = false
+                editingAccount = null
+                refresh++
+            }
+        )
+    }
+}
+
+@Composable
+private fun AccountDialog(
+    initial: Account?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit
+) {
+    var label by remember { mutableStateOf(initial?.label ?: "") }
+    var plan by remember { mutableStateOf(initial?.plan ?: "") }
+    var key by remember { mutableStateOf(initial?.key ?: "") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(22.dp), color = Surface1, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+            Column(Modifier.padding(18.dp)) {
+                Text(if (initial == null) "Add account" else "Edit account", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                AccountField(label, { label = it }, "Account name")
+                Spacer(Modifier.height(8.dp))
+                AccountField(plan, { plan = it }, "Plan / tariff (optional)")
+                Spacer(Modifier.height(8.dp))
+                AccountField(key, { key = it }, "API key for usage (optional)")
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) }
+                    Spacer(Modifier.width(6.dp))
+                    Button(
+                        onClick = { onSave(label.trim(), plan.trim(), key.trim()) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg)
+                    ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountField(value: String, onValue: (String) -> Unit, placeholder: String) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        singleLine = true,
+        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = InterFont),
+        cursorBrush = SolidColor(Link),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface2).padding(horizontal = 12.dp, vertical = 11.dp),
+        decorationBox = { inner ->
+            Box {
+                if (value.isEmpty()) Text(placeholder, color = TextMuted, fontSize = 14.sp)
+                inner()
+            }
+        }
+    )
 }
 
 private fun launchProviderInstall(context: Context, provider: String, version: String) {
@@ -1653,6 +1928,7 @@ private fun UsageSection(
     project: File,
     provider: String,
     refreshKey: Int,
+    opencodeKey: String? = null,
     modifier: Modifier = Modifier
 ) {
     var loading by remember(provider) { mutableStateOf(true) }
@@ -1661,7 +1937,7 @@ private fun UsageSection(
     var opencode by remember(provider) { mutableStateOf<JSONObject?>(null) }
     var opencodeError by remember(provider) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(provider, refreshKey) {
+    LaunchedEffect(provider, refreshKey, opencodeKey) {
         loading = true
         if (provider == "Codex") {
             codexError = null
@@ -1671,7 +1947,7 @@ private fun UsageSection(
         } else {
             opencodeError = null
             opencode = withContext(Dispatchers.IO) {
-                try { runtime.opencodeUsage() } catch (e: Exception) { opencodeError = e.message ?: "OpenCode usage is unavailable."; null }
+                try { runtime.opencodeUsage(opencodeKey ?: "") } catch (e: Exception) { opencodeError = e.message ?: "OpenCode usage is unavailable."; null }
             }
         }
         loading = false

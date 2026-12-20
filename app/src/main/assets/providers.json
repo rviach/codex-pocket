@@ -1,0 +1,9 @@
+{
+  "updated": "2026-12-20",
+  "providers": {
+    "Codex": { "version": "" },
+    "Claude Code": { "version": "2.1.353" },
+    "OpenCode": { "version": "2.6.6" },
+    "Antigravity": { "version": "" }
+  }
+}

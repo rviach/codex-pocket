@@ -145,7 +145,7 @@ final class LocalRuntime {
     private File providerMetadata(String provider) {
         String packagePath = provider.equals("Claude Code")
             ? "lib/node_modules/@anthropic-ai/claude-code/package.json"
-            : "lib/node_modules/opencode-ai/package.json";
+            : "lib/node_modules/@opencode/cli/package.json";
         for (String prefix : new String[]{"usr/local", "usr"}) {
             File candidate = new File(linuxRoot, prefix + "/" + packagePath);
             if (candidate.isFile()) return candidate;
@@ -177,7 +177,7 @@ final class LocalRuntime {
             }
             Collections.sort(versions, (left, right) -> compareVersions(right, left));
         } else {
-            String packageName = provider.equals("Claude Code") ? "@anthropic-ai/claude-code" : "opencode-ai";
+            String packageName = provider.equals("Claude Code") ? "@anthropic-ai/claude-code" : "@opencode/cli";
             versions.addAll(npmVersions(packageName));
             if (versions.size() > 15) versions = new ArrayList<>(versions.subList(0, 15));
         }
@@ -1483,21 +1483,27 @@ final class LocalRuntime {
     }
 
     JSONObject opencodeUsage() throws Exception {
-        File database = new File(agentHome, ".local/share/opencode/opencode.db");
-        if (!database.isFile()) throw new IOException("OpenCode is not signed in on this phone.");
-        String key = "";
-        SQLiteDatabase sqlite = null;
-        Cursor cursor = null;
-        try {
-            sqlite = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-            cursor = sqlite.rawQuery("select value from credential where integration_id = \'opencode\' order by active desc, time_updated desc limit 1", null);
-            if (cursor.moveToFirst()) {
-                JSONObject credential = new JSONObject(cursor.getString(0));
-                key = credential.optString("key", "");
+        return opencodeUsage(null);
+    }
+
+    JSONObject opencodeUsage(String overrideKey) throws Exception {
+        String key = overrideKey == null ? "" : overrideKey.trim();
+        if (key.isEmpty()) {
+            File database = new File(agentHome, ".local/share/opencode/opencode.db");
+            if (!database.isFile()) throw new IOException("OpenCode is not signed in on this phone.");
+            SQLiteDatabase sqlite = null;
+            Cursor cursor = null;
+            try {
+                sqlite = SQLiteDatabase.openDatabase(database.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                cursor = sqlite.rawQuery("select value from credential where integration_id = 'opencode' order by active desc, time_updated desc limit 1", null);
+                if (cursor.moveToFirst()) {
+                    JSONObject credential = new JSONObject(cursor.getString(0));
+                    key = credential.optString("key", "");
+                }
+            } finally {
+                if (cursor != null) cursor.close();
+                if (sqlite != null) sqlite.close();
             }
-        } finally {
-            if (cursor != null) cursor.close();
-            if (sqlite != null) sqlite.close();
         }
         if (key == null || key.isEmpty()) throw new IOException("OpenCode is not signed in on this phone.");
         HttpURLConnection connection = (HttpURLConnection) new URL("https://opencode.ai/inference/go/v1/usage").openConnection();
