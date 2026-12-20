@@ -87,6 +87,10 @@ final class LocalRuntime {
         return home;
     }
 
+    File agentHome() {
+        return agentHome;
+    }
+
     boolean providerInstalled(String provider) {
         return !installedProviderVersion(provider).isEmpty();
     }
@@ -941,8 +945,8 @@ final class LocalRuntime {
             cli.append(' ').append(shellQuote(withAttachmentPaths(project, prompt, attachments)));
             command = cli.toString();
         } else {
-            StringBuilder cli = new StringBuilder("opencode run --format json --dir /workspace");
-            if (session != null && !session.isEmpty()) cli.append(" --continue");
+            StringBuilder cli = new StringBuilder("opencode run --format json");
+            if (session != null && !session.isEmpty()) cli.append(" --session ").append(shellQuote(session));
             if (!model.isEmpty()) cli.append(" --model ").append(shellQuote(model));
             cli.append(' ').append(shellQuote(withAttachmentPaths(project, prompt, attachments)));
             command = cli.toString();

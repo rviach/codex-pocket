@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final StringBuilder log = new StringBuilder();
     private LocalRuntime runtime;
+    private OpenCodeSessions openCodeSessions;
     private SharedPreferences preferences;
     private File projects;
     private File project;
@@ -217,6 +218,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         runtime = new LocalRuntime(this);
+        openCodeSessions = new OpenCodeSessions(runtime.agentHome());
         preferences = getPreferences(MODE_PRIVATE);
         appearanceMode = preferences.getString("appearance", "system");
         IosStyle.useDarkPalette(appearanceIsDark(appearanceMode));
@@ -334,6 +336,9 @@ public final class MainActivity extends Activity {
         }
         if (getIntent().getBooleanExtra("open_usage", false)) {
             rootLayer.post(this::openUsageWhenIdle);
+        }
+        if (getIntent().getBooleanExtra("open_sessions", false)) {
+            rootLayer.post(this::openSessionsWhenIdle);
         }
     }
 
@@ -1285,7 +1290,11 @@ public final class MainActivity extends Activity {
     }
 
     private String agentSessionKey() {
-        return "agent_session:" + agent.replace(' ', '_') + ":" + project.getName();
+        return agentSessionKey(agent);
+    }
+
+    private String agentSessionKey(String name) {
+        return "agent_session:" + name.replace(' ', '_') + ":" + project.getName();
     }
 
     private File agentHistoryFile() {
@@ -1312,6 +1321,16 @@ public final class MainActivity extends Activity {
 
     private void restoreAgentHistory() {
         clearConversation();
+        if (agent.equals("OpenCode") && openCodeSessions != null) {
+            String sessionId = preferences.getString(agentSessionKey("OpenCode"), "");
+            if (!sessionId.isEmpty()) {
+                List<SessionHistory.Message> messages = openCodeSessions.messages(sessionId);
+                if (!messages.isEmpty()) {
+                    renderOpenCodeMessages(messages);
+                    return;
+                }
+            }
+        }
         File history = agentHistoryFile();
         if (!history.isFile()) return;
         try {
@@ -1334,6 +1353,14 @@ public final class MainActivity extends Activity {
         } catch (IOException error) {
             appendLog("Could not restore chat history: " + error.getMessage() + "\n");
         }
+    }
+
+    private void renderOpenCodeMessages(List<SessionHistory.Message> messages) {
+        for (SessionHistory.Message entry : messages) {
+            message(entry.user, entry.text, false, new ArrayList<>());
+            appendLog("\n" + (entry.user ? "> " : "OpenCode: ") + entry.text + "\n");
+        }
+        chatScroll.post(() -> chatScroll.scrollTo(0, chat.getHeight()));
     }
 
     private static List<File> mergeFiles(List<File> first, List<File> second) {
@@ -1469,8 +1496,13 @@ public final class MainActivity extends Activity {
             notice("Wait for the current response to finish first.");
             return;
         }
+        if (agent.equals("OpenCode")) {
+            showOpenCodeSessions();
+            return;
+        }
         if (!agent.equals("Codex")) {
             IosSheet history = new IosSheet(this, "Chats");
+            history.row("OpenCode sessions", null, false, this::showOpenCodeSessions);
             history.row("PC sessions", null, false, this::openPcSessions);
             history.row("Search this chat", null, false, () -> searchChatHistory(false));
             history.row("Search all chats", null, false, () -> searchChatHistory(true));
@@ -1486,6 +1518,7 @@ public final class MainActivity extends Activity {
             for (SessionHistory.Session item : sessions) labels.add(item.label());
             return () -> {
                 IosSheet sheet = new IosSheet(this, "Chats");
+                sheet.row("OpenCode sessions", null, false, this::showOpenCodeSessions);
                 sheet.row("PC sessions", null, false, this::openPcSessions);
                 sheet.row("Search this chat", null, false, () -> searchChatHistory(false));
                 sheet.row("Search all chats", null, false, () -> searchChatHistory(true));
@@ -1503,6 +1536,73 @@ public final class MainActivity extends Activity {
                         }));
                 }
                 sheet.show();
+            };
+        });
+    }
+
+    private void openSessionsWhenIdle() {
+        if (isFinishing() || isDestroyed()) return;
+        if (busy || terminalPane.isCodexRunning()) {
+            rootLayer.postDelayed(this::openSessionsWhenIdle, 400);
+            return;
+        }
+        showOpenCodeSessions();
+    }
+
+    private void showOpenCodeSessions() {
+        if (busy) {
+            notice("Wait for the current task to finish.");
+            return;
+        }
+        run("Loading OpenCode sessions…", false, () -> {
+            List<OpenCodeSessions.Session> sessions = openCodeSessions.list();
+            return () -> {
+                String selected = preferences.getString(agentSessionKey("OpenCode"), "");
+                IosSheet sheet = new IosSheet(this, "OpenCode sessions");
+                sheet.row("New chat", "Start a new OpenCode session", false, () -> {
+                    if (!agent.equals("OpenCode")) {
+                        agent = "OpenCode";
+                        preferences.edit().putString("agent", agent).apply();
+                        agentModel = preferences.getString("agent_model:" + agent, "");
+                        agentEffort = preferences.getString("agent_effort:" + agent, "");
+                    }
+                    newChat();
+                });
+                if (sessions.isEmpty()) sheet.note("No OpenCode sessions found yet.");
+                for (OpenCodeSessions.Session item : sessions) {
+                    String title = item.title.isEmpty() ? "Untitled session" : item.title.replace('\n', ' ');
+                    if (title.length() > 64) title = title.substring(0, 61) + "…";
+                    String detail = chatDate(item.updated)
+                        + (item.messages > 0 ? " · " + item.messages + " messages" : "");
+                    sheet.row(title, detail, item.id.equals(selected), () -> openOpenCodeSession(item));
+                }
+                sheet.row("PC sessions", null, false, this::openPcSessions);
+                sheet.row("Search chats", null, false, () -> searchChatHistory(true));
+                sheet.show();
+            };
+        });
+    }
+
+    private void openOpenCodeSession(OpenCodeSessions.Session item) {
+        if (busy) {
+            notice("Wait for the current task to finish.");
+            return;
+        }
+        run("Opening OpenCode session…", false, () -> {
+            List<SessionHistory.Message> messages = openCodeSessions.messages(item.id);
+            return () -> {
+                if (!agent.equals("OpenCode")) {
+                    agent = "OpenCode";
+                    preferences.edit().putString("agent", agent).apply();
+                    agentModel = preferences.getString("agent_model:" + agent, "");
+                    agentEffort = preferences.getString("agent_effort:" + agent, "");
+                }
+                preferences.edit().putString(agentSessionKey("OpenCode"), item.id).apply();
+                clearConversation();
+                appendLog("[opencode session " + item.id + "]\n");
+                renderOpenCodeMessages(messages);
+                showMode(false, true);
+                updateSend();
             };
         });
     }
@@ -2559,7 +2659,7 @@ public final class MainActivity extends Activity {
         LinearLayout items = column();
         if (!more) {
             menuGroup(items);
-            menuRow(items, R.drawable.ic_history, "Chats", null, this::chooseHistory);
+            menuRow(items, R.drawable.ic_history, "Chats & sessions", null, this::chooseHistory);
             menuRow(items, R.drawable.ic_folder, "Projects", null, this::chooseProject);
             menuRow(items, R.drawable.ic_terminal, "Terminal", null, () -> showMode(true, true));
             menuRow(items, R.drawable.ic_model, "AI & account", null, this::showProviderManager);
