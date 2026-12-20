@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,12 +56,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -592,11 +598,18 @@ private fun ChatScreen(
     val total = entries.size
     val start = maxOf(0, total - shown)
 
-    LaunchedEffect(scrollTick, pendingUser, busy) {
-        if (total > 0) {
-            delay(60)
-            val count = total - start + (if (start > 0) 1 else 0)
-            listState.animateScrollToItem(maxOf(0, count - 1))
+    LaunchedEffect(scrollTick, pendingUser, busy, total) {
+        if (total == 0 && pendingUser == null) return@LaunchedEffect
+        delay(60)
+        var attempts = 0
+        while (attempts < 40) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 0) {
+                listState.scrollToItem(count - 1)
+                break
+            }
+            delay(40)
+            attempts++
         }
     }
 
@@ -835,13 +848,159 @@ private fun AssistantBubble(text: String) {
         border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .7f)),
         modifier = Modifier.widthIn(max = 360.dp)
     ) {
-        Text(
-            text,
-            color = TextPrimary,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
-        )
+        SelectionContainer {
+            MarkdownContent(text, Modifier.padding(horizontal = 14.dp, vertical = 11.dp))
+        }
+    }
+}
+
+private sealed class MarkdownBlock {
+    data class Paragraph(val text: String) : MarkdownBlock()
+    data class Code(val text: String) : MarkdownBlock()
+    data class Heading(val text: String, val level: Int) : MarkdownBlock()
+    data class Bullet(val text: String) : MarkdownBlock()
+}
+
+private fun parseMarkdown(text: String): List<MarkdownBlock> {
+    val lines = text.replace("\r\n", "\n").split("\n")
+    val blocks = mutableListOf<MarkdownBlock>()
+    val paragraph = StringBuilder()
+    fun flush() {
+        if (paragraph.isNotEmpty()) {
+            blocks.add(MarkdownBlock.Paragraph(paragraph.toString().trim()))
+            paragraph.setLength(0)
+        }
+    }
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```")) {
+            flush()
+            i++
+            val code = StringBuilder()
+            while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(lines[i])
+                i++
+            }
+            if (i < lines.size) i++
+            if (code.isNotEmpty()) blocks.add(MarkdownBlock.Code(code.toString()))
+            continue
+        }
+        if (trimmed.startsWith("#")) {
+            val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 3)
+            val content = trimmed.drop(level).trim()
+            if (content.isNotEmpty()) {
+                flush()
+                blocks.add(MarkdownBlock.Heading(content, level))
+            }
+            i++
+            continue
+        }
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+            flush()
+            blocks.add(MarkdownBlock.Bullet(trimmed.substring(2).trim()))
+            i++
+            continue
+        }
+        if (trimmed.isEmpty()) {
+            flush()
+            i++
+            continue
+        }
+        if (paragraph.isNotEmpty()) paragraph.append('\n')
+        paragraph.append(line)
+        i++
+    }
+    flush()
+    return blocks
+}
+
+private fun inlineMarkdown(text: String): AnnotatedString {
+    return buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            when {
+                text.startsWith("**", i) -> {
+                    val end = text.indexOf("**", i + 2)
+                    if (end > i + 1) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = TextPrimary)) {
+                            append(text.substring(i + 2, end))
+                        }
+                        i = end + 2
+                    } else {
+                        append("**")
+                        i += 2
+                    }
+                }
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
+                    if (end > i) {
+                        withStyle(SpanStyle(fontFamily = Mono, color = Mint, background = Surface3)) {
+                            append(text.substring(i + 1, end))
+                        }
+                        i = end + 1
+                    } else {
+                        append('`')
+                        i++
+                    }
+                }
+                else -> {
+                    append(text[i])
+                    i++
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
+    val blocks = remember(text) { parseMarkdown(text) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Code -> {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0B0F17))
+                            .border(1.dp, Stroke.copy(alpha = .7f), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            block.text,
+                            color = Color(0xFFD7E2F5),
+                            fontFamily = Mono,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(11.dp)
+                        )
+                    }
+                }
+                is MarkdownBlock.Heading -> Text(
+                    inlineMarkdown(block.text),
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = when (block.level) {
+                        1 -> 18.sp
+                        2 -> 16.sp
+                        else -> 15.sp
+                    },
+                    lineHeight = 22.sp
+                )
+                is MarkdownBlock.Bullet -> Row(Modifier.fillMaxWidth()) {
+                    Text("•", color = Accent, fontSize = 15.sp, modifier = Modifier.padding(end = 7.dp))
+                    Text(inlineMarkdown(block.text), color = TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
+                }
+                is MarkdownBlock.Paragraph -> Text(
+                    inlineMarkdown(block.text),
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp
+                )
+            }
+        }
     }
 }
 
@@ -1216,9 +1375,8 @@ private fun ProvidersScreen(
         Column(Modifier.fillMaxSize()) {
             TopBar("AI & account", onMenu)
             DividerLine()
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                SectionLabel("PROVIDERS", Modifier.padding(0.dp, 4.dp, 0.dp, 10.dp))
-                PROVIDERS.forEach { (name, icon, subtitle) ->
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                PROVIDERS.forEach { (name, icon, _) ->
                     val version = installed[name] ?: ""
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -1230,30 +1388,26 @@ private fun ProvidersScreen(
                     ) {
                         Row(Modifier.padding(horizontal = 15.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Surface2),
+                                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Surface2),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Image(painterResource(icon), null, modifier = Modifier.size(28.dp))
+                                Image(
+                                    painterResource(icon), null,
+                                    modifier = Modifier.size(30.dp),
+                                    contentScale = ContentScale.Fit
+                                )
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                Text(subtitle, color = TextMuted, fontSize = 12.sp)
+                                Text(
+                                    if (version.isEmpty()) "Not installed" else "Installed · v$version",
+                                    color = if (version.isEmpty()) TextMuted else TextSecondary,
+                                    fontSize = 12.sp
+                                )
                             }
                             Pill(if (version.isEmpty()) "Get" else "v$version", if (version.isEmpty()) AccentSoft else Surface2, if (version.isEmpty()) Accent else Mint)
                         }
-                    }
-                }
-                SectionLabel("ACCOUNT", Modifier.padding(8.dp, 12.dp, 0.dp, 10.dp))
-                RoundedPanel(Modifier.fillMaxWidth().clickable { onOpenTerminal(null) }, Surface1, true, 20.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.ic_account), null, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Sign in & account", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Use Terminal to sign in to each provider CLI", color = TextMuted, fontSize = 12.sp)
-                        }
-                        Text("›", color = TextMuted, fontSize = 20.sp)
                     }
                 }
             }
@@ -1269,8 +1423,8 @@ private fun ProvidersScreen(
         DividerLine()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(78.dp).clip(RoundedCornerShape(24.dp)).background(Surface1), contentAlignment = Alignment.Center) {
-                    Image(painterResource(icon), null, modifier = Modifier.size(46.dp))
+                Box(Modifier.size(80.dp).clip(RoundedCornerShape(24.dp)).background(Surface1), contentAlignment = Alignment.Center) {
+                    Image(painterResource(icon), null, modifier = Modifier.size(48.dp), contentScale = ContentScale.Fit)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -1281,6 +1435,17 @@ private fun ProvidersScreen(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
+            if (installedVersion.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { onOpenTerminal(signInCommand(provider)) },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+                ) {
+                    Text("Sign in", fontWeight = FontWeight.SemiBold)
+                }
+            }
             Spacer(Modifier.height(16.dp))
             if (installingProvider == provider) {
                 RoundedPanel(Modifier.fillMaxWidth().padding(bottom = 12.dp), Surface1, true, 18.dp) {
@@ -1356,6 +1521,13 @@ private fun ProvidersScreen(
             }
         }
     }
+}
+
+private fun signInCommand(provider: String): String = when (provider) {
+    "Codex" -> "codex login --device-auth"
+    "Claude Code" -> "claude"
+    "Antigravity" -> "agy"
+    else -> "opencode auth login"
 }
 
 @Composable
