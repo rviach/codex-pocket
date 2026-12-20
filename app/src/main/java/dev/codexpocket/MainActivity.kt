@@ -545,15 +545,26 @@ private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, onClic
 
 @Composable
 private fun TopBar(title: String, onMenu: () -> Unit, trailing: (@Composable RowScope.() -> Unit)? = null) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onMenu) {
+    Box(modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp)) {
+        IconButton(onClick = onMenu, modifier = Modifier.align(Alignment.CenterStart)) {
             Icon(painterResource(R.drawable.ic_menu), contentDescription = "Open menu", tint = TextPrimary)
         }
-        Text(title, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        trailing?.invoke(this)
+        Text(
+            title,
+            color = TextPrimary,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp)
+        )
+        if (trailing != null) {
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd).height(52.dp).padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = trailing
+            )
+        }
     }
 }
 
@@ -622,29 +633,34 @@ private fun ChatScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onMenu) {
+        Box(modifier = Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 4.dp)) {
+            IconButton(onClick = onMenu, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(painterResource(R.drawable.ic_menu), contentDescription = "Open menu", tint = TextPrimary)
             }
             Row(
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick = onProject).padding(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).clickable(onClick = onProject).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(painterResource(R.drawable.ic_opencode_provider), null, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(project.name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Image(painterResource(R.drawable.ic_opencode_provider), null, modifier = Modifier.size(20.dp), contentScale = ContentScale.Fit)
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        project.name,
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 210.dp)
+                    )
                     Text(
                         if (sessionId.isEmpty()) "New OpenCode chat" else if (busy) "OpenCode working" else "OpenCode ready",
-                        color = if (busy) Accent else TextMuted,
+                        color = if (busy) Link else TextMuted,
                         fontSize = 11.sp
                     )
                 }
             }
-            IconButton(onClick = onNewChat) {
+            IconButton(onClick = onNewChat, modifier = Modifier.align(Alignment.CenterEnd)) {
                 Icon(painterResource(R.drawable.ic_plus), contentDescription = "New chat", tint = TextPrimary)
             }
         }
@@ -931,7 +947,7 @@ private fun inlineMarkdown(text: String): AnnotatedString {
                 text[i] == '`' -> {
                     val end = text.indexOf('`', i + 1)
                     if (end > i) {
-                        withStyle(SpanStyle(fontFamily = Mono, color = Mint, background = Surface3)) {
+                        withStyle(SpanStyle(fontFamily = Mono, color = TextPrimary, background = Surface3)) {
                             append(text.substring(i + 1, end))
                         }
                         i = end + 1
@@ -959,12 +975,12 @@ private fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
                     Box(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0B0F17))
-                            .border(1.dp, Stroke.copy(alpha = .7f), RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1C1C1C))
+                            .border(1.dp, Stroke.copy(alpha = .85f), RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             block.text,
-                            color = Color(0xFFD7E2F5),
+                            color = Color(0xFFDDDDDD),
                             fontFamily = Mono,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -1037,31 +1053,46 @@ private fun ToolCard(entry: OpenCodeSessions.Entry, onClick: () -> Unit) {
     }
     Surface(
         color = Surface1,
-        shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .75f)),
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+        shape = RoundedCornerShape(15.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .85f)),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).clickable(onClick = onClick)
     ) {
-        Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("◆", color = Link, fontSize = 12.sp)
-                Spacer(Modifier.width(7.dp))
-                Text(prettyTool(entry.toolName), color = Link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (status.isNotEmpty()) {
-                    Pill(status, statusColor.copy(alpha = .14f), statusColor)
-                }
-            }
-            if (summary.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    summary,
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    fontFamily = Mono,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 19.dp)
+        Row(Modifier.padding(start = 11.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(Surface2),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painterResource(R.drawable.ic_tool),
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(TextSecondary)
                 )
             }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(prettyTool(entry.toolName), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (status.isNotEmpty()) {
+                        Spacer(Modifier.width(7.dp))
+                        Text(status, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (summary.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        summary,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = Mono,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Text("›", color = TextMuted, fontSize = 18.sp)
         }
     }
 }
@@ -1319,6 +1350,7 @@ private fun ProvidersScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var installed by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selected by remember { mutableStateOf<String?>(null) }
+    var usageExpanded by remember { mutableStateOf(false) }
     var versions by remember { mutableStateOf<List<String>>(emptyList()) }
     var versionsLoading by remember { mutableStateOf(false) }
     var versionsError by remember { mutableStateOf<String?>(null) }
@@ -1370,7 +1402,12 @@ private fun ProvidersScreen(
         Column(Modifier.fillMaxSize()) {
             TopBar("AI & account", onMenu, trailing = {
                 IconButton(onClick = { refresh++ }) {
-                    Icon(painterResource(R.drawable.ic_update), contentDescription = "Refresh", tint = TextSecondary)
+                    Icon(
+                        painterResource(R.drawable.ic_refresh_clean),
+                        contentDescription = "Refresh",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             })
             DividerLine()
@@ -1409,9 +1446,24 @@ private fun ProvidersScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                SectionLabel("USAGE")
-                UsageSection(runtime, project, refresh)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { usageExpanded = !usageExpanded }
+                        .padding(horizontal = 6.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (usageExpanded) "Tap to collapse" else "Limits and remaining quota", color = TextMuted, fontSize = 12.sp)
+                    }
+                    Text(if (usageExpanded) "⌃" else "⌄", color = TextSecondary, fontSize = 21.sp)
+                }
+                if (usageExpanded) {
+                    UsageSection(runtime, project, refresh)
+                }
             }
         }
         return

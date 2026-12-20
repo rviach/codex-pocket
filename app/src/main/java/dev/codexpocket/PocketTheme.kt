@@ -103,29 +103,28 @@ fun ScreenHeader(
     onBack: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Box(modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp)) {
         if (onBack != null) {
-            androidx.compose.material3.IconButton(onClick = onBack) {
+            androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                 androidx.compose.material3.Icon(
-                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_back),
+                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_arrow_back_clean),
                     contentDescription = "Back",
-                    tint = TextPrimary
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-        } else {
-            Spacer(Modifier.width(8.dp))
         }
         androidx.compose.material3.Text(
             text = title,
             color = TextPrimary,
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f)
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp)
         )
-        trailing?.invoke()
+        if (trailing != null) {
+            Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
+        }
     }
 }
 
