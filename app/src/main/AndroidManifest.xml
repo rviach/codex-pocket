@@ -43,5 +43,10 @@
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <service android:name=".ProviderInstallService" android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service android:name=".KeepAliveService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps local terminal and AI agent sessions running in the background" />
+        </service>
     </application>
 </manifest>

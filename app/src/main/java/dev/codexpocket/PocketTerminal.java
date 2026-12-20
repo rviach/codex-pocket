@@ -35,6 +35,7 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         void onCodexEnd();
         void onAgentStart();
         void onAgentEnd();
+        void onTerminalStateChanged();
         void onTerminalText(String transcript);
         void onTerminalError(String description);
     }
@@ -168,6 +169,7 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         view.attachSession(null);
         launch.setText("Open shell");
         launch.setContentDescription("Open Bash");
+        callbacks.onTerminalStateChanged();
     }
 
     void runLine(String command) {
@@ -363,6 +365,7 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
             callbacks.onAgentEnd();
             callbacks.onCodexEnd();
         }
+        callbacks.onTerminalStateChanged();
     }
 
     @Override public void onCopyTextToClipboard(TerminalSession source, String text) {

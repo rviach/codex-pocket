@@ -497,8 +497,9 @@ public final class MainActivity extends Activity {
                 updateSend();
             }
             @Override public void onCodexEnd() { syncTerminalHistory(); }
-            @Override public void onAgentStart() { idleStatus(); updateSend(); }
-            @Override public void onAgentEnd() { updateSend(); }
+            @Override public void onAgentStart() { idleStatus(); updateSend(); updateKeepAlive(); }
+            @Override public void onAgentEnd() { updateSend(); updateKeepAlive(); }
+            @Override public void onTerminalStateChanged() { updateKeepAlive(); }
             @Override public void onTerminalText(String transcript) {
                 runOnUiThread(() -> openAntigravityAuthUrl(transcript));
             }
@@ -1024,6 +1025,7 @@ public final class MainActivity extends Activity {
             com.termux.terminal.TerminalSession session = runtime.terminal(cwd, terminalPane);
             return () -> {
                 terminalPane.attach(session);
+                updateKeepAlive();
                 terminalPane.keyboard();
             };
         });
@@ -3824,6 +3826,7 @@ public final class MainActivity extends Activity {
         activityPanel.setVisibility(View.VISIBLE);
         spinner.setVisibility(View.VISIBLE);
         status.setText(label);
+        updateKeepAlive();
         updateSend();
         worker.submit(() -> {
             Runnable result = null;
@@ -3854,6 +3857,18 @@ public final class MainActivity extends Activity {
         activityPanel.setVisibility(View.GONE);
         idleStatus();
         updateSend();
+        updateKeepAlive();
+    }
+
+    private void updateKeepAlive() {
+        boolean terminalOpen = terminalPane != null && terminalPane.isOpen();
+        if (busy || terminalOpen) {
+            String label = busy && status != null && status.getText() != null
+                ? status.getText().toString() : "Terminal session active";
+            KeepAliveService.start(this, label);
+        } else {
+            KeepAliveService.stop(this);
+        }
     }
 
     private void stop() {
