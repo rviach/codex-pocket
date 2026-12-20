@@ -19,26 +19,28 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Bg = Color(0xFF0A0C12)
-val Surface1 = Color(0xFF121621)
-val Surface2 = Color(0xFF1A2030)
-val Surface3 = Color(0xFF222A3D)
-val Stroke = Color(0xFF2A3348)
-val TextPrimary = Color(0xFFF4F7FC)
-val TextSecondary = Color(0xFF9AA5BC)
-val TextMuted = Color(0xFF6E7A92)
-val Accent = Color(0xFF5B8CFF)
-val AccentSoft = Color(0xFF1B2A4A)
-val Mint = Color(0xFF62E2C5)
-val Amber = Color(0xFFFFB454)
-val Danger = Color(0xFFFF6B6B)
+val Bg = Color(0xFF161616)
+val Surface1 = Color(0xFF1C1C1C)
+val Surface2 = Color(0xFF2E2E2E)
+val Surface3 = Color(0xFF3A3A3A)
+val UserBubbleColor = Color(0xFF2E2E2E)
+val Stroke = Color(0xFF2D2D2D)
+val TextPrimary = Color(0xFFEDEDED)
+val TextSecondary = Color(0xFFAEAEAE)
+val TextMuted = Color(0xFF8A8A8A)
+val Accent = Color(0xFFDBDBDB)
+val AccentSoft = Color(0xFF2E2E2E)
+val Link = Color(0xFFA2BCFF)
+val Mint = Color(0xFF96E3A6)
+val Amber = Color(0xFFF5C77E)
+val Danger = Color(0xFFF17471)
 
 @Composable
 fun PocketTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Accent,
-            onPrimary = Color.White,
+            onPrimary = Bg,
             background = Bg,
             onBackground = TextPrimary,
             surface = Surface1,
@@ -46,7 +48,7 @@ fun PocketTheme(content: @Composable () -> Unit) {
             surfaceVariant = Surface2,
             onSurfaceVariant = TextSecondary,
             outline = Stroke,
-            secondary = Mint,
+            secondary = Link,
             error = Danger
         )
     ) {

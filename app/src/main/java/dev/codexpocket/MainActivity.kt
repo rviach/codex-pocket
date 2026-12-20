@@ -82,7 +82,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class Screen { Chat, Projects, Terminal, Providers, Usage, Settings }
+enum class Screen { Chat, Projects, Terminal, Providers, Settings }
 
 private val PROVIDERS = listOf(
     Triple("Codex", R.drawable.ic_openai_provider, "OpenAI Codex CLI"),
@@ -382,17 +382,13 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                 )
                 Screen.Providers -> ProvidersScreen(
                     runtime = runtime,
+                    project = project,
                     context = context,
                     onMenu = { scope.launch { drawerState.open() } },
                     onOpenTerminal = { command ->
                         terminalCommand = command
                         screen = Screen.Terminal
                     }
-                )
-                Screen.Usage -> UsageScreen(
-                    runtime = runtime,
-                    project = project,
-                    onMenu = { scope.launch { drawerState.open() } }
                 )
                 Screen.Settings -> SettingsScreen(
                     showTools = showTools,
@@ -441,7 +437,7 @@ private fun DrawerContent(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Pocket Agents", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                Text("v${appVersion(context)} · local agents", color = TextMuted, fontSize = 12.sp)
+                Text("v${appVersion(context)}, local agents", color = TextMuted, fontSize = 12.sp)
             }
         }
         DividerLine(Modifier.padding(horizontal = 16.dp))
@@ -450,7 +446,6 @@ private fun DrawerContent(
         DrawerRow(R.drawable.ic_folder, "Projects", screen == Screen.Projects) { onScreen(Screen.Projects) }
         DrawerRow(R.drawable.ic_terminal, "Terminal", screen == Screen.Terminal) { onScreen(Screen.Terminal) }
         DrawerRow(R.drawable.ic_model, "AI & account", screen == Screen.Providers) { onScreen(Screen.Providers) }
-        DrawerRow(R.drawable.ic_usage, "Usage", screen == Screen.Usage) { onScreen(Screen.Usage) }
         DrawerRow(R.drawable.ic_tool, "Settings", screen == Screen.Settings) { onScreen(Screen.Settings) }
         Spacer(Modifier.height(8.dp))
         Row(
@@ -539,9 +534,9 @@ private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, onClic
                 buildString {
                     if (selected) append("✓  ")
                     append(dateLabel(item.updated))
-                    if (item.messages > 0) append(" · ${item.messages} messages")
+                    if (item.messages > 0) append("  ${item.messages} messages")
                 },
-                color = if (selected) Accent else TextMuted,
+                color = if (selected) Link else TextMuted,
                 fontSize = 11.sp
             )
         }
@@ -643,7 +638,7 @@ private fun ChatScreen(
                 Column {
                     Text(project.name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (sessionId.isEmpty()) "New OpenCode chat" else "OpenCode · ${if (busy) "working" else "ready"}",
+                        if (sessionId.isEmpty()) "New OpenCode chat" else if (busy) "OpenCode working" else "OpenCode ready",
                         color = if (busy) Accent else TextMuted,
                         fontSize = 11.sp
                     )
@@ -687,7 +682,7 @@ private fun ChatScreen(
                 item(key = "earlier") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         OutlinedButton(onClick = onLoadEarlier) {
-                            Text("Load earlier ($start more)", color = Accent)
+                            Text("Load earlier ($start more)", color = Link)
                         }
                     }
                 }
@@ -763,7 +758,7 @@ private fun ChatScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     TextButton(onClick = { showModels = false }, modifier = Modifier.align(Alignment.End)) {
-                        Text("Close", color = Accent)
+                        Text("Close", color = Link)
                     }
                 }
             }
@@ -780,7 +775,7 @@ private fun ModelRow(label: String, selected: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        if (selected) Text("✓", color = Accent, fontWeight = FontWeight.Bold)
+        if (selected) Text("✓", color = Link, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -798,7 +793,7 @@ private fun EmptyChat(onNewChat: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("OpenCode", AccentSoft, Accent)
-            Pill("Local · PRoot", Surface2, TextSecondary)
+            Pill("Local PRoot", Surface2, TextSecondary)
         }
     }
 }
@@ -825,13 +820,13 @@ private fun EntryItem(entry: OpenCodeSessions.Entry, showTools: Boolean, onDetai
 private fun UserBubble(text: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
-            color = Accent,
+            color = UserBubbleColor,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Text(
                 text,
-                color = Color.White,
+                color = TextPrimary,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -843,13 +838,12 @@ private fun UserBubble(text: String) {
 @Composable
 private fun AssistantBubble(text: String) {
     Surface(
-        color = Surface1,
+        color = Color.Transparent,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .7f)),
         modifier = Modifier.widthIn(max = 360.dp)
     ) {
         SelectionContainer {
-            MarkdownContent(text, Modifier.padding(horizontal = 14.dp, vertical = 11.dp))
+            MarkdownContent(text, Modifier.padding(vertical = 3.dp))
         }
     }
 }
@@ -1038,7 +1032,7 @@ private fun ToolCard(entry: OpenCodeSessions.Entry, onClick: () -> Unit) {
     val summary = toolSummary(entry.toolInput, state).replace('\n', ' ')
     val statusColor = when (status.lowercase(Locale.ROOT)) {
         "error", "failed" -> Danger
-        "running" -> Accent
+        "running" -> Link
         else -> Mint
     }
     Surface(
@@ -1049,9 +1043,9 @@ private fun ToolCard(entry: OpenCodeSessions.Entry, onClick: () -> Unit) {
     ) {
         Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("◆", color = Accent, fontSize = 12.sp)
+                Text("◆", color = Link, fontSize = 12.sp)
                 Spacer(Modifier.width(7.dp))
-                Text(prettyTool(entry.toolName), color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(prettyTool(entry.toolName), color = Link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (status.isNotEmpty()) {
                     Pill(status, statusColor.copy(alpha = .14f), statusColor)
                 }
@@ -1143,7 +1137,7 @@ private fun Composer(
                         Icon(
                             painterResource(R.drawable.ic_send),
                             contentDescription = "Send",
-                            tint = Color.White,
+                            tint = Bg,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1165,7 +1159,7 @@ private fun TextDialog(title: String, body: String, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Close", color = Accent) }
+                    TextButton(onClick = onDismiss) { Text("Close", color = Link) }
                 }
             }
         }
@@ -1317,6 +1311,7 @@ private fun TerminalScreen(
 @Composable
 private fun ProvidersScreen(
     runtime: LocalRuntime,
+    project: File,
     context: Context,
     onMenu: () -> Unit,
     onOpenTerminal: (String?) -> Unit
@@ -1373,7 +1368,11 @@ private fun ProvidersScreen(
 
     if (selected == null) {
         Column(Modifier.fillMaxSize()) {
-            TopBar("AI & account", onMenu)
+            TopBar("AI & account", onMenu, trailing = {
+                IconButton(onClick = { refresh++ }) {
+                    Icon(painterResource(R.drawable.ic_update), contentDescription = "Refresh", tint = TextSecondary)
+                }
+            })
             DividerLine()
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 PROVIDERS.forEach { (name, icon, _) ->
@@ -1401,15 +1400,18 @@ private fun ProvidersScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(name, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (version.isEmpty()) "Not installed" else "Installed · v$version",
+                                    if (version.isEmpty()) "Not installed" else "Installed v$version",
                                     color = if (version.isEmpty()) TextMuted else TextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
-                            Pill(if (version.isEmpty()) "Get" else "v$version", if (version.isEmpty()) AccentSoft else Surface2, if (version.isEmpty()) Accent else Mint)
+                            Pill(if (version.isEmpty()) "Get" else "v$version", if (version.isEmpty()) AccentSoft else Surface2, if (version.isEmpty()) TextPrimary else Mint)
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                SectionLabel("USAGE")
+                UsageSection(runtime, project, refresh)
             }
         }
         return
@@ -1441,7 +1443,7 @@ private fun ProvidersScreen(
                     onClick = { onOpenTerminal(signInCommand(provider)) },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg)
                 ) {
                     Text("Sign in", fontWeight = FontWeight.SemiBold)
                 }
@@ -1531,19 +1533,18 @@ private fun signInCommand(provider: String): String = when (provider) {
 }
 
 @Composable
-private fun UsageScreen(
+private fun UsageSection(
     runtime: LocalRuntime,
     project: File,
-    onMenu: () -> Unit
+    refreshKey: Int
 ) {
-    var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var codex by remember { mutableStateOf<JSONObject?>(null) }
     var codexError by remember { mutableStateOf<String?>(null) }
     var opencode by remember { mutableStateOf<JSONObject?>(null) }
     var opencodeError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(refresh) {
+    LaunchedEffect(refreshKey) {
         loading = true
         codexError = null
         opencodeError = null
@@ -1556,53 +1557,47 @@ private fun UsageScreen(
         loading = false
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Usage", onMenu, trailing = {
-            TextButton(onClick = { refresh++ }) { Text("Refresh", color = Accent, fontWeight = FontWeight.SemiBold) }
-        })
-        DividerLine()
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text("Live usage from your connected accounts", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
-            if (loading) {
-                Row(Modifier.padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Loading usage limits…", color = TextSecondary, fontSize = 13.sp)
-                }
+    Column(Modifier.fillMaxWidth()) {
+        Text("Live usage from your connected accounts", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+        if (loading) {
+            Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Link)
+                Spacer(Modifier.width(10.dp))
+                Text("Loading usage limits…", color = TextSecondary, fontSize = 13.sp)
             }
-            Spacer(Modifier.height(6.dp))
-            SectionLabel("CODEX", Modifier.padding(4.dp, 10.dp, 0.dp, 6.dp))
-            val cErr = codexError
-            if (cErr != null) {
-                NoteCard(cErr)
-            } else if (codex != null) {
-                var snapshot = codex!!.optJSONObject("rateLimits")
-                if (snapshot == null) snapshot = codex!!.optJSONObject("rateLimitsByLimitId")?.optJSONObject("codex")
-                if (snapshot == null) NoteCard("Codex usage limits are unavailable for this account.")
-                else {
-                    val plan = snapshot.optString("planType", "")
-                    if (plan.isNotEmpty() && plan != "null") NoteCard("Plan: $plan")
-                    UsageWindowCard("Short window", snapshot.optJSONObject("primary"))
-                    UsageWindowCard("Long window", snapshot.optJSONObject("secondary"))
-                    if (snapshot.optBoolean("spendControlReached")) NoteCard("The account's usage limit has been reached.")
-                }
-            } else if (!loading) NoteCard("Codex usage is unavailable.")
-
-            SectionLabel("OPENCODE GO", Modifier.padding(4.dp, 18.dp, 0.dp, 6.dp))
-            val oErr = opencodeError
-            if (oErr != null) {
-                NoteCard(oErr)
-            } else if (opencode != null) {
-                val usage = opencode!!.optJSONObject("usage")
-                if (usage == null) NoteCard("OpenCode usage limits are unavailable for this account.")
-                else {
-                    OpenCodeMeterCard("5-hour window", usage.optJSONObject("rolling"))
-                    OpenCodeMeterCard("Weekly window", usage.optJSONObject("weekly"))
-                    OpenCodeMeterCard("Monthly window", usage.optJSONObject("monthly"))
-                }
-            } else if (!loading) NoteCard("OpenCode usage is unavailable.")
-            Spacer(Modifier.height(18.dp))
         }
+        Spacer(Modifier.height(4.dp))
+        SectionLabel("CODEX", Modifier.padding(4.dp, 10.dp, 0.dp, 6.dp))
+        val cErr = codexError
+        if (cErr != null) {
+            NoteCard(cErr)
+        } else if (codex != null) {
+            var snapshot = codex!!.optJSONObject("rateLimits")
+            if (snapshot == null) snapshot = codex!!.optJSONObject("rateLimitsByLimitId")?.optJSONObject("codex")
+            if (snapshot == null) NoteCard("Codex usage limits are unavailable for this account.")
+            else {
+                val plan = snapshot.optString("planType", "")
+                if (plan.isNotEmpty() && plan != "null") NoteCard("Plan: $plan")
+                UsageWindowCard("Short window", snapshot.optJSONObject("primary"))
+                UsageWindowCard("Long window", snapshot.optJSONObject("secondary"))
+                if (snapshot.optBoolean("spendControlReached")) NoteCard("The account's usage limit has been reached.")
+            }
+        } else if (!loading) NoteCard("Codex usage is unavailable.")
+
+        SectionLabel("OPENCODE GO", Modifier.padding(4.dp, 16.dp, 0.dp, 6.dp))
+        val oErr = opencodeError
+        if (oErr != null) {
+            NoteCard(oErr)
+        } else if (opencode != null) {
+            val usage = opencode!!.optJSONObject("usage")
+            if (usage == null) NoteCard("OpenCode usage limits are unavailable for this account.")
+            else {
+                OpenCodeMeterCard("5-hour window", usage.optJSONObject("rolling"))
+                OpenCodeMeterCard("Weekly window", usage.optJSONObject("weekly"))
+                OpenCodeMeterCard("Monthly window", usage.optJSONObject("monthly"))
+            }
+        } else if (!loading) NoteCard("OpenCode usage is unavailable.")
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -1626,7 +1621,7 @@ private fun UsageWindowCard(title: String, window: JSONObject?) {
     RoundedPanel(Modifier.fillMaxWidth().padding(top = 10.dp), Surface1, true, 19.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text(if (used < 0) "—" else "$used%", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(if (used < 0) "—" else "$used%", color = Link, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(4.dp))
         Text(period, color = TextMuted, fontSize = 12.sp)
@@ -1635,7 +1630,7 @@ private fun UsageWindowCard(title: String, window: JSONObject?) {
             LinearProgressIndicator(
                 progress = { used / 100f },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(6.dp)),
-                color = Accent,
+                color = Link,
                 trackColor = Surface3
             )
         }
@@ -1652,7 +1647,7 @@ private fun OpenCodeMeterCard(title: String, meter: JSONObject?) {
     if (meter == null) return
     val percent = meter.optInt("percent", -1)
     val limited = meter.optString("status", "") == "rate-limited"
-    val accent = if (limited) Danger else Accent
+    val accent = if (limited) Danger else Link
     RoundedPanel(Modifier.fillMaxWidth().padding(top = 10.dp), Surface1, true, 19.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -1706,8 +1701,8 @@ private fun SettingsScreen(
                         checked = showTools,
                         onCheckedChange = onShowTools,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Accent,
+                            checkedThumbColor = Bg,
+                            checkedTrackColor = Link,
                             uncheckedThumbColor = TextMuted,
                             uncheckedTrackColor = Surface3,
                             uncheckedBorderColor = Stroke
@@ -1723,7 +1718,7 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Pocket Agents", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Version $version · Kotlin + Jetpack Compose", color = TextMuted, fontSize = 12.sp)
+                        Text("Version $version, Kotlin + Jetpack Compose", color = TextMuted, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
