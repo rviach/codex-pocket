@@ -1033,7 +1033,7 @@ public final class MainActivity extends Activity {
 
     private void showTerminalOptions() {
         if (terminalPane.isCodexRunning() || busy) {
-            notice("Finish the active agent first.");
+            notice("Another task is still running — wait for it to finish.");
             return;
         }
         IosSheet sheet = new IosSheet(this, "Terminal");
@@ -1245,7 +1245,7 @@ public final class MainActivity extends Activity {
 
     private void setAgent(String value) {
         if (busy || terminalPane.isCodexRunning()) {
-            notice("Finish the active agent first.");
+            notice("Another task is still running — wait for it to finish.");
             return;
         }
         if (!runtime.providerInstalled(value)) {
@@ -1933,7 +1933,7 @@ public final class MainActivity extends Activity {
         identity.setGravity(Gravity.CENTER);
         ImageView providerIcon = new ImageView(this);
         providerIcon.setImageResource(remoteProviderIcon(session.provider));
-        providerIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        providerIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         providerIcon.setContentDescription(session.provider);
         identity.addView(providerIcon, size(22, 22));
         TextView providerName = text(session.provider + "  " + session.project, 13, MUTED, false);
@@ -2598,11 +2598,13 @@ public final class MainActivity extends Activity {
         menuLayer.setVisibility(View.GONE);
         providerLayer.setVisibility(View.VISIBLE);
         LinearLayout body = buildProviderPage("AI & account", this::hideProviderManager);
-        body.setPadding(0, dp(24), 0, dp(26));
+        body.setPadding(0, dp(10), 0, dp(26));
+        body.addView(sectionLabel("Providers"));
         body.addView(providerCard("Codex", R.drawable.ic_openai_provider));
         body.addView(providerCard("Claude Code", R.drawable.ic_claude_provider));
         body.addView(providerCard("OpenCode", R.drawable.ic_opencode_provider));
         body.addView(providerCard("Antigravity", R.drawable.ic_antigravity_provider));
+        body.addView(sectionLabel("Account"));
         body.addView(accountActionCard(R.drawable.ic_usage, "Usage", () -> {
             hideProviderManager();
             showUsagePanel();
@@ -2646,6 +2648,13 @@ public final class MainActivity extends Activity {
         return body;
     }
 
+    private TextView sectionLabel(String label) {
+        TextView heading = text(label.toUpperCase(java.util.Locale.ROOT), 12, MUTED, true);
+        heading.setLetterSpacing(0.08f);
+        heading.setPadding(dp(6), dp(4), dp(6), dp(10));
+        return heading;
+    }
+
     private View providerCard(String provider, int icon) {
         LinearLayout card = row();
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -2655,7 +2664,7 @@ public final class MainActivity extends Activity {
         ImageView mark = new ImageView(this);
         mark.setImageResource(icon);
         if (!provider.equals("Codex")) mark.setImageTintList(null);
-        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams markParams = size(44, 44);
         markParams.rightMargin = dp(14);
         card.addView(mark, markParams);
@@ -2730,7 +2739,7 @@ public final class MainActivity extends Activity {
 
     private void showProviderVersions(String provider) {
         if (busy || terminalPane.isCodexRunning()) {
-            notice(providerInstallPending ? "Download continues in notifications." : "Finish the active agent first.");
+            notice(providerInstallPending ? "Download continues in notifications." : "Another task is still running — wait for it to finish.");
             return;
         }
         providersShowing = true;
@@ -2772,7 +2781,7 @@ public final class MainActivity extends Activity {
         ImageView mark = new ImageView(this);
         mark.setImageResource(icon);
         mark.setImageTintList(null);
-        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams params = size(58, 58);
         params.gravity = Gravity.CENTER_HORIZONTAL;
         body.addView(mark, params);
@@ -2936,7 +2945,7 @@ public final class MainActivity extends Activity {
 
     private void installProvider(String provider, String version) {
         if (busy || terminalPane.isCodexRunning()) {
-            notice("Finish the active agent first.");
+            notice("Another task is still running — wait for it to finish.");
             return;
         }
         if (version.equals(runtime.installedProviderVersion(provider))) {
@@ -3040,7 +3049,7 @@ public final class MainActivity extends Activity {
 
     private void removeProvider(String provider) {
         if (busy || terminalPane.isCodexRunning()) {
-            notice("Finish the active agent first.");
+            notice("Another task is still running — wait for it to finish.");
             return;
         }
         run("Removing " + provider + "…", false, () -> {
