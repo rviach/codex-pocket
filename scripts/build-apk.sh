@@ -14,8 +14,6 @@ trap 'rm -rf -- "$work"' EXIT
 
 mkdir -p "$build_dir" "$work/classes" "$work/package" "$work/generated"
 python3 scripts/native-runtime.py "$cache_dir" "$work/package/lib/arm64-v8a" "$work/assets"
-# Node.js and, when FIRST_AGENT_PHONE_BUNDLE names first-agent's dist/phone/first-agent-phone.tar.gz, its server.
-python3 scripts/phone-host-runtime.py "$cache_dir" "$work/assets"
 cp app/src/main/assets/termux-LICENSE.md "$work/assets/"
 "$tools_dir/aapt2" compile --dir app/src/main/res -o "$work/resources.zip"
 # POCKET_APPLICATION_ID installs a test build next to the released app (own data, own sign-ins).
