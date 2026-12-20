@@ -1143,7 +1143,7 @@ private fun Composer(
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp, lineHeight = 21.sp),
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp, lineHeight = 21.sp, fontFamily = InterFont),
                     cursorBrush = SolidColor(Accent),
                     maxLines = 5,
                     modifier = Modifier.weight(1f).padding(vertical = 8.dp),
@@ -1230,7 +1230,7 @@ private fun ProjectsScreen(
                             value = newName,
                             onValueChange = { newName = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp, fontFamily = InterFont),
                             cursorBrush = SolidColor(Accent),
                             modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Surface2).padding(horizontal = 12.dp, vertical = 11.dp),
                             decorationBox = { inner ->
@@ -1446,11 +1446,11 @@ private fun ProvidersScreen(
                                 }
                                 Spacer(Modifier.width(14.dp))
                                 Text(name, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                when {
-                                    !info.installable -> Pill("Soon", Surface2, TextMuted)
-                                    version.isEmpty() -> Pill("Get", Surface2, TextPrimary)
-                                    else -> Pill("v$version", Surface2, Mint)
+                                if (version.isNotEmpty()) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(Mint))
+                                    Spacer(Modifier.width(10.dp))
                                 }
+                                Text("›", color = TextMuted, fontSize = 20.sp)
                             }
                         }
                     }
@@ -1479,10 +1479,10 @@ private fun ProvidersScreen(
                 Spacer(Modifier.height(18.dp))
                 Text(provider, color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                Pill("Coming soon", Surface2, TextSecondary)
-                Spacer(Modifier.height(14.dp))
+                Text("Coming soon", color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "Frontend preview only. CLI install, sign-in and usage for ${provider} are not wired yet.",
+                    "CLI install, sign-in and usage for ${provider} are not wired yet.",
                     color = TextMuted,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -1506,92 +1506,113 @@ private fun ProvidersScreen(
         DividerLine()
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(80.dp).clip(RoundedCornerShape(24.dp)).background(Surface1), contentAlignment = Alignment.Center) {
-                    Image(painterResource(icon), null, modifier = Modifier.size(48.dp), contentScale = ContentScale.Fit)
+                Box(Modifier.size(84.dp).clip(RoundedCornerShape(24.dp)).background(Surface1), contentAlignment = Alignment.Center) {
+                    Image(painterResource(icon), null, modifier = Modifier.size(50.dp), contentScale = ContentScale.Fit)
                 }
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                if (installedVersion.isEmpty()) "Not installed" else "Installed v$installedVersion",
+                if (installedVersion.isEmpty()) "Not installed" else "Installed $installedVersion",
                 color = if (installedVersion.isEmpty()) TextMuted else Mint,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            if (installedVersion.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Button(
+            Spacer(Modifier.height(18.dp))
+
+            val latestVersion = versions.firstOrNull()
+            val needsInstall = installedVersion.isEmpty()
+            val needsUpdate = installedVersion.isNotEmpty() && latestVersion != null && latestVersion != installedVersion
+            val busyAction = installingProvider != null || removing != null
+            val primaryText = when {
+                versionsLoading -> "Checking latest…"
+                versionsError != null -> "Retry"
+                needsInstall -> "Install latest"
+                needsUpdate -> "Update latest"
+                else -> "Sign in"
+            }
+            Button(
+                onClick = {
+                    when {
+                        versionsError != null -> refresh++
+                        versionsLoading || busyAction -> {}
+                        needsInstall || needsUpdate -> latestVersion?.let {
+                            launchProviderInstall(context, provider, it)
+                            installingProvider = provider
+                            installLine = "Preparing download…"
+                        }
+                        else -> onOpenTerminal(signInCommand(provider))
+                    }
+                },
+                enabled = !busyAction && !versionsLoading,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent,
+                    contentColor = Bg,
+                    disabledContainerColor = Surface2,
+                    disabledContentColor = TextMuted
+                )
+            ) {
+                Text(primaryText, fontWeight = FontWeight.SemiBold)
+            }
+            if (versionsError != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    versionsError!!,
+                    color = Danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
+            if (installedVersion.isNotEmpty() && needsUpdate && !busyAction) {
+                TextButton(
                     onClick = { onOpenTerminal(signInCommand(provider)) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg)
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) {
-                    Text("Sign in", fontWeight = FontWeight.SemiBold)
+                    Text("Sign in", color = Link, fontSize = 13.sp)
                 }
             }
-            if (installedVersion.isNotEmpty() && (provider == "Codex" || provider == "OpenCode")) {
-                Spacer(Modifier.height(18.dp))
-                Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
-                Spacer(Modifier.height(6.dp))
-                UsageSection(runtime, project, provider, refresh)
-            }
-            Spacer(Modifier.height(16.dp))
             if (installingProvider == provider) {
-                RoundedPanel(Modifier.fillMaxWidth().padding(bottom = 12.dp), Surface1, true, 18.dp) {
+                Spacer(Modifier.height(12.dp))
+                Column(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
-                        Spacer(Modifier.width(10.dp))
-                        Text(installLine.ifBlank { "Installing…" }, color = TextSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Link)
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            installLine.ifBlank { "Installing…" },
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)), color = Accent, trackColor = Surface3)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                        color = Link,
+                        trackColor = Surface3
+                    )
                 }
             }
             if (removing == provider) {
-                Text("Removing provider files…", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Removing provider files…",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
             }
-            Text("Available versions", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            when {
-                versionsLoading -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 14.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Loading versions…", color = TextSecondary, fontSize = 13.sp)
-                }
-                versionsError != null -> Text(versionsError!!, color = Danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
-                versions.isEmpty() -> Text("No versions found.", color = TextMuted, fontSize = 13.sp)
-                else -> versions.forEach { version ->
-                    val current = version == installedVersion
-                    Surface(
-                        shape = RoundedCornerShape(15.dp),
-                        color = if (current) AccentSoft else Surface1,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                    ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("v$version", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text(if (current) "Installed" else "Available version", color = if (current) Mint else TextMuted, fontSize = 11.sp)
-                            }
-                            if (installingProvider != null) {
-                                Pill("Working…", Surface2, TextMuted)
-                            } else {
-                                TextButton(onClick = {
-                                    val intent = Intent(context, ProviderInstallService::class.java)
-                                        .setAction(ProviderInstallService.ACTION_INSTALL)
-                                        .putExtra(ProviderInstallService.EXTRA_PROVIDER, provider)
-                                        .putExtra(ProviderInstallService.EXTRA_VERSION, version)
-                                    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
-                                    installingProvider = provider
-                                    installLine = "Preparing download…"
-                                }) { Text(if (current) "Reinstall" else "Install", color = Accent, fontWeight = FontWeight.SemiBold) }
-                            }
-                        }
-                    }
-                }
+            if (installedVersion.isNotEmpty() && (provider == "Codex" || provider == "OpenCode")) {
+                Spacer(Modifier.height(22.dp))
+                Text("Usage", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
+                Spacer(Modifier.height(4.dp))
+                UsageSection(runtime, project, provider, refresh)
             }
             if (installedVersion.isNotEmpty() && installingProvider == null) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
+                Spacer(Modifier.height(18.dp))
+                TextButton(
                     onClick = {
                         removing = provider
                         scope.launch {
@@ -1604,11 +1625,19 @@ private fun ProvidersScreen(
                             refresh++
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Remove provider", color = Danger) }
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) { Text("Remove provider", color = Danger, fontSize = 12.sp) }
             }
         }
     }
+}
+
+private fun launchProviderInstall(context: Context, provider: String, version: String) {
+    val intent = Intent(context, ProviderInstallService::class.java)
+        .setAction(ProviderInstallService.ACTION_INSTALL)
+        .putExtra(ProviderInstallService.EXTRA_PROVIDER, provider)
+        .putExtra(ProviderInstallService.EXTRA_VERSION, version)
+    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
 }
 
 private fun signInCommand(provider: String): String = when (provider) {

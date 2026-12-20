@@ -5,14 +5,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -35,8 +40,32 @@ val Mint = Color(0xFF96E3A6)
 val Amber = Color(0xFFF5C77E)
 val Danger = Color(0xFFF17471)
 
+val InterFont = FontFamily(Font(R.font.inter))
+val Mono = FontFamily(
+    Font(R.font.openmono_regular, weight = FontWeight.Normal),
+    Font(R.font.openmono_bold, weight = FontWeight.Bold)
+)
+
 @Composable
 fun PocketTheme(content: @Composable () -> Unit) {
+    val base = Typography()
+    val typography = Typography(
+        displayLarge = base.displayLarge.copy(fontFamily = InterFont),
+        displayMedium = base.displayMedium.copy(fontFamily = InterFont),
+        displaySmall = base.displaySmall.copy(fontFamily = InterFont),
+        headlineLarge = base.headlineLarge.copy(fontFamily = InterFont),
+        headlineMedium = base.headlineMedium.copy(fontFamily = InterFont),
+        headlineSmall = base.headlineSmall.copy(fontFamily = InterFont),
+        titleLarge = base.titleLarge.copy(fontFamily = InterFont),
+        titleMedium = base.titleMedium.copy(fontFamily = InterFont),
+        titleSmall = base.titleSmall.copy(fontFamily = InterFont),
+        bodyLarge = base.bodyLarge.copy(fontFamily = InterFont),
+        bodyMedium = base.bodyMedium.copy(fontFamily = InterFont),
+        bodySmall = base.bodySmall.copy(fontFamily = InterFont),
+        labelLarge = base.labelLarge.copy(fontFamily = InterFont),
+        labelMedium = base.labelMedium.copy(fontFamily = InterFont),
+        labelSmall = base.labelSmall.copy(fontFamily = InterFont)
+    )
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Accent,
@@ -50,13 +79,14 @@ fun PocketTheme(content: @Composable () -> Unit) {
             outline = Stroke,
             secondary = Link,
             error = Danger
-        )
+        ),
+        typography = typography
     ) {
-        Surface(color = Bg, contentColor = TextPrimary, content = content)
+        CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = InterFont, color = TextPrimary)) {
+            Surface(color = Bg, contentColor = TextPrimary, content = content)
+        }
     }
 }
-
-val Mono = FontFamily.Monospace
 
 @Composable
 fun Pill(
