@@ -3,13 +3,24 @@ package dev.codexpocket;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.util.Base64;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Reads OpenCode sessions and messages from OpenCode's own SQLite database. */
+/** Loads OpenCode sessions and transcripts from its live server API, with a DB fallback. */
 final class OpenCodeSessions {
     static final class Session {
         final String id;
@@ -55,17 +66,89 @@ final class OpenCodeSessions {
         }
     }
 
+    static final class Page {
+        final List<Entry> entries;
+        final String nextCursor;
+
+        Page(List<Entry> entries, String nextCursor) {
+            this.entries = entries;
+            this.nextCursor = nextCursor;
+        }
+    }
+
     private final File database;
+    private final File serviceFile;
 
     OpenCodeSessions(File agentHome) {
         database = new File(agentHome, ".local/share/opencode/opencode.db");
+        serviceFile = new File(agentHome, ".local/state/opencode/service.json");
     }
 
     boolean available() {
         return database.isFile();
     }
 
+    private JSONObject serviceInfo() {
+        try {
+            if (!serviceFile.isFile()) return null;
+            JSONObject service = SessionHistory.parse(new String(Files.readAllBytes(serviceFile.toPath()), StandardCharsets.UTF_8));
+            if (service == null) return null;
+            String url = service.optString("url", "");
+            if (url.isEmpty()) return null;
+            JSONObject info = new JSONObject();
+            info.put("url", url.endsWith("/") ? url.substring(0, url.length() - 1) : url);
+            info.put("password", service.optString("password", ""));
+            return info;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private JSONObject apiGet(JSONObject service, String path) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(service.optString("url") + path).openConnection();
+        connection.setConnectTimeout(4000);
+        connection.setReadTimeout(20000);
+        connection.setRequestProperty("Accept", "application/json");
+        String password = service.optString("password", "");
+        if (!password.isEmpty()) {
+            String token = Base64.encodeToString(("opencode:" + password).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            connection.setRequestProperty("Authorization", "Basic " + token);
+        }
+        try {
+            int code = connection.getResponseCode();
+            if (code != 200) throw new IOException("OpenCode API returned HTTP " + code);
+            StringBuilder body = new StringBuilder();
+            try (InputStream input = connection.getInputStream();
+                 BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) body.append(line).append('\n');
+            }
+            return new JSONObject(body.toString());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     List<Session> list() {
+        try {
+            JSONObject service = serviceInfo();
+            if (service != null) {
+                JSONObject result = apiGet(service, "/api/session?limit=100&order=desc&parentID=null&archived=false");
+                JSONArray data = result.optJSONArray("data");
+                if (data != null) {
+                    List<Session> sessions = new ArrayList<>();
+                    for (int i = 0; i < data.length(); i++) {
+                        JSONObject item = data.optJSONObject(i);
+                        if (item == null) continue;
+                        JSONObject time = item.optJSONObject("time");
+                        sessions.add(new Session(item.optString("id"), item.optString("title"),
+                            time == null ? 0 : time.optLong("updated", 0), 0));
+                    }
+                    return sessions;
+                }
+            }
+        } catch (Exception ignored) {
+        }
         List<Session> sessions = new ArrayList<>();
         SQLiteDatabase db = null;
         Cursor cursor = null;
@@ -103,7 +186,66 @@ final class OpenCodeSessions {
         return sessions;
     }
 
+    Page transcriptPage(String sessionId, String cursor) {
+        try {
+            JSONObject service = serviceInfo();
+            if (service != null) {
+                String query = cursor == null || cursor.isEmpty()
+                    ? "?order=desc&limit=80"
+                    : "?limit=80&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+                JSONObject result = apiGet(service, "/api/session/" + sessionId + "/message" + query);
+                JSONArray data = result.optJSONArray("data");
+                if (data != null) {
+                    List<Entry> page = new ArrayList<>();
+                    for (int i = data.length() - 1; i >= 0; i--) {
+                        appendMessageEntries(data.optJSONObject(i), page);
+                    }
+                    JSONObject cursorObject = result.optJSONObject("cursor");
+                    String next = cursorObject == null || cursorObject.isNull("next")
+                        ? null : cursorObject.optString("next", null);
+                    if (next != null && next.isEmpty()) next = null;
+                    return new Page(page, next);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return new Page(databaseEntries(sessionId), null);
+    }
+
+    private void appendMessageEntries(JSONObject message, List<Entry> entries) {
+        if (message == null) return;
+        String type = message.optString("type", "");
+        if ("user".equals(type)) {
+            String text = message.isNull("text") ? "" : message.optString("text", "");
+            if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.USER, text));
+            return;
+        }
+        if (!"assistant".equals(type)) return;
+        JSONArray content = message.optJSONArray("content");
+        if (content == null) return;
+        for (int i = 0; i < content.length(); i++) {
+            JSONObject part = content.optJSONObject(i);
+            if (part == null) continue;
+            String partType = part.optString("type", "");
+            if ("text".equals(partType)) {
+                String text = part.optString("text", "");
+                if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.ASSISTANT, text));
+            } else if ("reasoning".equals(partType)) {
+                String text = part.optString("text", "");
+                if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.THINKING, text));
+            } else if ("tool".equals(partType)) {
+                JSONObject state = part.optJSONObject("state");
+                if (state == null) state = new JSONObject();
+                entries.add(Entry.tool(part.optString("name", "tool"), state));
+            }
+        }
+    }
+
     List<Entry> entries(String sessionId) {
+        return transcriptPage(sessionId, null).entries;
+    }
+
+    private List<Entry> databaseEntries(String sessionId) {
         List<Entry> entries = new ArrayList<>();
         SQLiteDatabase db = null;
         Cursor cursor = null;

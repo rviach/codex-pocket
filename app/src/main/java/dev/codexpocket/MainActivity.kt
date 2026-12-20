@@ -2,8 +2,6 @@
 
 package dev.codexpocket
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -187,6 +185,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
     var sessions by remember { mutableStateOf<List<OpenCodeSessions.Session>>(emptyList()) }
     var sessionId by remember { mutableStateOf(prefs.getString("agent_session:OpenCode:${project.name}", "") ?: "") }
     var entries by remember { mutableStateOf<List<OpenCodeSessions.Entry>>(emptyList()) }
+    var olderCursor by remember { mutableStateOf<String?>(null) }
     var shown by remember { mutableIntStateOf(100) }
     var loadingHistory by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -211,11 +210,34 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         if (id.isNotEmpty()) prefs.edit().putString("agent_session:OpenCode:${project.name}", id).apply()
         loadingHistory = true
         scope.launch {
-            val loaded = withContext(Dispatchers.IO) { if (id.isEmpty()) emptyList() else sessionsStore.entries(id) }
-            entries = loaded
-            shown = minOf(100, loaded.size)
+            val page = withContext(Dispatchers.IO) {
+                if (id.isEmpty()) OpenCodeSessions.Page(emptyList(), null) else sessionsStore.transcriptPage(id, null)
+            }
+            if (sessionId == id) {
+                entries = page.entries
+                olderCursor = page.nextCursor
+                shown = page.entries.size
+            }
             loadingHistory = false
             if (scrollBottom) scrollTick++
+        }
+    }
+
+    fun loadEarlier() {
+        val sid = sessionId
+        val cursor = olderCursor ?: return
+        if (sid.isEmpty() || loadingHistory) return
+        loadingHistory = true
+        scope.launch {
+            val page = withContext(Dispatchers.IO) { sessionsStore.transcriptPage(sid, cursor) }
+            if (sessionId == sid) {
+                if (page.entries.isNotEmpty()) {
+                    entries = page.entries + entries
+                    shown = entries.size
+                }
+                olderCursor = page.nextCursor
+            }
+            loadingHistory = false
         }
     }
 
@@ -233,6 +255,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         sessionId = ""
         prefs.edit().remove("agent_session:OpenCode:${project.name}").apply()
         entries = emptyList()
+        olderCursor = null
         shown = 100
         pendingUser = null
         screen = Screen.Chat
@@ -280,9 +303,12 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
             val sid = newSession.ifEmpty { sendSession }
             sessionId = sid
             if (sid.isNotEmpty()) prefs.edit().putString("agent_session:OpenCode:${project.name}", sid).apply()
-            val fresh = withContext(Dispatchers.IO) { if (sid.isNotEmpty()) sessionsStore.entries(sid) else emptyList() }
-            entries = fresh
-            shown = minOf(100, fresh.size)
+            val page = withContext(Dispatchers.IO) {
+                if (sid.isNotEmpty()) sessionsStore.transcriptPage(sid, null) else OpenCodeSessions.Page(emptyList(), null)
+            }
+            entries = page.entries
+            olderCursor = page.nextCursor
+            shown = page.entries.size
             pendingUser = null
             busy = false
             status = ""
@@ -303,10 +329,6 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         } else {
             KeepAliveService.stop(context)
         }
-    }
-
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { OpenCodeProxy.start(context) }
     }
 
     LaunchedEffect(Unit) {
@@ -361,6 +383,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     sessionId = sessionId,
                     entries = entries,
                     shown = shown,
+                    hasEarlier = olderCursor != null,
                     loadingHistory = loadingHistory,
                     busy = busy,
                     status = status,
@@ -372,19 +395,9 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     onMenu = { refreshSessions(); scope.launch { drawerState.open() } },
                     onProject = { screen = Screen.Projects },
                     onNewChat = { startNewChat() },
-                    onOpenViewer = {
-                        val currentSession = sessionId
-                        scope.launch {
-                            val base = withContext(Dispatchers.IO) {
-                                OpenCodeProxy.start(context)
-                                OpenCodeProxy.publicBaseUrl(context)
-                            }
-                            openOfficialOpenCode(context, currentSession, base)
-                        }
-                    },
                     onSend = { sendPrompt(it) },
                     onStop = { stopPrompt() },
-                    onLoadEarlier = { shown = minOf(entries.size, shown + 100) },
+                    onLoadEarlier = { loadEarlier() },
                     onModel = { model = it; prefs.edit().putString("agent_model:OpenCode", it).apply() },
                     onInstall = { screen = Screen.Providers }
                 )
@@ -431,65 +444,6 @@ private fun appVersion(context: Context): String = try {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.9.0"
 } catch (e: Exception) {
     "0.9.0"
-}
-
-private const val OPENCODE_APP_PACKAGE = "ai.opencode.mobilecode"
-
-private fun hasOpenCodeApp(context: Context): Boolean = try {
-    context.packageManager.getPackageInfo(OPENCODE_APP_PACKAGE, 0)
-    true
-} catch (e: Exception) {
-    false
-}
-
-private fun openCodePairingDeepLink(link: String): String? {
-    val marker = "/auth/connect/"
-    val index = link.indexOf(marker)
-    if (index <= 0) return null
-    val origin = link.substring(0, index)
-    val code = link.substring(index + marker.length).substringBefore('?').substringBefore('#')
-    if (code.isEmpty()) return null
-    return Uri.Builder()
-        .scheme("opencode-ios")
-        .authority("pair")
-        .appendQueryParameter("code", code)
-        .appendQueryParameter("url", origin)
-        .appendQueryParameter("name", "Pocket")
-        .build()
-        .toString()
-}
-
-private fun launchOfficialOpenCode(context: Context, uri: String): Boolean {
-    if (!hasOpenCodeApp(context)) {
-        Toast.makeText(context, "OpenCode app is not installed.", Toast.LENGTH_LONG).show()
-        return false
-    }
-    return try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
-            setPackage(OPENCODE_APP_PACKAGE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-        true
-    } catch (e: Exception) {
-        Toast.makeText(context, "Could not open OpenCode.", Toast.LENGTH_LONG).show()
-        false
-    }
-}
-
-private fun openOfficialOpenCode(context: Context, sessionId: String, baseUrl: String) {
-    val target = if (sessionId.isBlank()) {
-        "opencode://last-session?server=" + Uri.encode(baseUrl)
-    } else {
-        "opencode://session/" + Uri.encode(sessionId) + "?server=" + Uri.encode(baseUrl)
-    }
-    launchOfficialOpenCode(context, target)
-}
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
 }
 
 private data class Account(
@@ -739,6 +693,7 @@ private fun ChatScreen(
     sessionId: String,
     entries: List<OpenCodeSessions.Entry>,
     shown: Int,
+    hasEarlier: Boolean,
     loadingHistory: Boolean,
     busy: Boolean,
     status: String,
@@ -750,7 +705,6 @@ private fun ChatScreen(
     onMenu: () -> Unit,
     onProject: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenViewer: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onLoadEarlier: () -> Unit,
@@ -818,7 +772,7 @@ private fun ChatScreen(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 136.dp)
+                        modifier = Modifier.widthIn(max = 200.dp)
                     )
                     Text(
                         if (sessionId.isEmpty()) "New OpenCode chat" else if (busy) "OpenCode working" else "OpenCode ready",
@@ -827,21 +781,8 @@ private fun ChatScreen(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onOpenViewer) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_opencode_provider),
-                        contentDescription = "Open in OpenCode",
-                        modifier = Modifier.size(22.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-                IconButton(onClick = onNewChat) {
-                    Icon(painterResource(R.drawable.ic_plus), contentDescription = "New chat", tint = TextPrimary)
-                }
+            IconButton(onClick = onNewChat, modifier = Modifier.align(Alignment.CenterEnd)) {
+                Icon(painterResource(R.drawable.ic_plus), contentDescription = "New chat", tint = TextPrimary)
             }
         }
         DividerLine()
@@ -874,11 +815,11 @@ private fun ChatScreen(
                     EmptyChat(onNewChat)
                 }
             }
-            if (start > 0) {
+            if (hasEarlier) {
                 item(key = "earlier") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        OutlinedButton(onClick = onLoadEarlier) {
-                            Text("Load earlier ($start more)", color = Link)
+                        OutlinedButton(onClick = onLoadEarlier, enabled = !loadingHistory) {
+                            Text(if (loadingHistory) "Loading…" else "Load earlier", color = Link)
                         }
                     }
                 }
@@ -1036,37 +977,126 @@ private fun EntryItem(entry: OpenCodeSessions.Entry, onDetail: (String, String) 
     }
 }
 
+private fun isFailedTool(entry: OpenCodeSessions.Entry): Boolean {
+    if (entry.kind != OpenCodeSessions.Entry.TOOL) return false
+    val state = entry.toolState ?: return false
+    val status = state.optString("status", "").lowercase(Locale.ROOT)
+    if (status != "error" && status != "failed") return false
+    val error = state.optJSONObject("error")
+    return error?.optString("type", "") != "aborted"
+}
+
+private fun toolGroupLabel(entries: List<OpenCodeSessions.Entry>): String {
+    val tools = entries.filter { it.kind == OpenCodeSessions.Entry.TOOL }
+    val thoughts = entries.count { it.kind == OpenCodeSessions.Entry.THINKING }
+    if (tools.isEmpty()) {
+        return if (thoughts == 1) "Thought" else "$thoughts thoughts"
+    }
+    val edited = LinkedHashSet<String>()
+    var unnamedEdits = 0
+    var commands = 0
+    var reads = 0
+    var searches = 0
+    var pages = 0
+    var subagents = 0
+    val used = LinkedHashSet<String>()
+    for (entry in tools) {
+        val name = entry.toolName.lowercase(Locale.ROOT)
+        val input = entry.toolInput
+        val path = input?.optString("filePath", "")?.takeIf { it.isNotEmpty() }
+            ?: input?.optString("file_path", "")?.takeIf { it.isNotEmpty() }
+            ?: input?.optString("path", "")?.takeIf { it.isNotEmpty() }
+            ?: ""
+        when (name) {
+            "edit", "write", "patch", "apply_patch", "multiedit" -> {
+                val file = path.substringAfterLast('/')
+                if (file.isNotEmpty()) edited.add(file) else unnamedEdits++
+            }
+            "shell", "bash", "terminal", "execute" -> commands++
+            "read", "read_file" -> reads++
+            "glob", "find", "list", "ls", "grep", "search" -> searches++
+            "webfetch", "web_fetch", "fetch" -> pages++
+            "subagent", "task", "agent" -> subagents++
+            else -> used.add(prettyTool(entry.toolName))
+        }
+    }
+    val parts = ArrayList<String>()
+    if (edited.isNotEmpty()) {
+        parts.add("Edited " + if (edited.size > 2) "${edited.size} files" else edited.joinToString(", "))
+    } else if (unnamedEdits > 0) {
+        parts.add("Edited $unnamedEdits ${if (unnamedEdits == 1) "file" else "files"}")
+    }
+    if (commands > 0) parts.add("Ran $commands ${if (commands == 1) "command" else "commands"}")
+    if (used.isNotEmpty()) parts.add("Used " + used.joinToString(", "))
+    val explored = ArrayList<String>()
+    if (reads > 0) explored.add("$reads ${if (reads == 1) "file" else "files"}")
+    if (searches > 0) explored.add("$searches ${if (searches == 1) "search" else "searches"}")
+    if (pages > 0) explored.add("$pages ${if (pages == 1) "page" else "pages"}")
+    if (subagents > 0) explored.add("$subagents ${if (subagents == 1) "subagent" else "subagents"}")
+    if (explored.isNotEmpty()) {
+        parts.add((if (reads > 0) "Read " else "Explored ") + explored.joinToString(", "))
+    }
+    return if (parts.isEmpty()) {
+        "Used ${tools.size} ${if (tools.size == 1) "tool" else "tools"}"
+    } else parts.joinToString(" · ")
+}
+
 @Composable
 private fun StepGroupCard(
     entries: List<OpenCodeSessions.Entry>,
     onDetail: (String, String, String?) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val label = if (entries.size == 1) "1 step" else "${entries.size} steps"
-    Column(
-        modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Surface1.copy(alpha = .62f))
-    ) {
+    val label = remember(entries) { toolGroupLabel(entries) }
+    val failed = remember(entries) { entries.count(::isFailedTool) }
+    val loneThought = entries.singleOrNull()?.takeIf { it.kind == OpenCodeSessions.Entry.THINKING }
+    val detailPreview = loneThought?.text?.replace('\n', ' ')?.trim()?.take(120).orEmpty()
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("◇", color = TextMuted, fontSize = 12.sp)
-            Spacer(Modifier.width(7.dp))
+            if (detailPreview.isNotEmpty()) {
+                Text(label, color = TextSecondary, fontSize = 12.sp, maxLines = 1)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    detailPreview,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Text(
+                    label,
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (failed > 0) {
+                    Text(" · $failed failed", color = Danger, fontSize = 12.sp, maxLines = 1)
+                }
+                Spacer(Modifier.weight(1f))
+            }
             Text(
-                label,
-                color = TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f)
+                if (expanded) "⌄" else "›",
+                color = TextMuted,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(start = 6.dp)
             )
-            Text(if (expanded) "⌃" else "⌄", color = TextMuted, fontSize = 14.sp)
         }
         if (expanded) {
             Column(
-                modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Surface1.copy(alpha = .55f))
+                    .padding(vertical = 3.dp),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 entries.forEach { entry ->
@@ -1688,7 +1718,6 @@ private fun ProvidersScreen(
     var showAddAccount by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showDownloadLog by remember { mutableStateOf(false) }
-    var showViewerDialog by remember { mutableStateOf(false) }
     val openCodeStore = remember { OpenCodeSessions(runtime.agentHome()) }
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -1966,14 +1995,6 @@ private fun ProvidersScreen(
                     }
                 }
             }
-            if (provider == "OpenCode" && installedVersion.isNotEmpty() && installingProvider == null) {
-                TextButton(
-                    onClick = { showViewerDialog = true },
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text("Open in OpenCode", color = Link, fontSize = 13.sp)
-                }
-            }
             if (removing == provider) {
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -2130,119 +2151,6 @@ private fun ProvidersScreen(
             context = context,
             onDismiss = { showDownloadLog = false }
         )
-    }
-    if (showViewerDialog) {
-        OpenCodeViewerDialog(
-            runtime = runtime,
-            project = project,
-            context = context,
-            onDismiss = { showViewerDialog = false }
-        )
-    }
-}
-
-@Composable
-private fun OpenCodeViewerDialog(
-    runtime: LocalRuntime,
-    project: File,
-    context: Context,
-    onDismiss: () -> Unit
-) {
-    var link by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    val installed = remember { hasOpenCodeApp(context) }
-
-    LaunchedEffect(attempt) {
-        link = null
-        error = null
-        try {
-            link = withContext(Dispatchers.IO) {
-                OpenCodeProxy.start(context)
-                val baseUrl = OpenCodeProxy.publicBaseUrl(context)
-                runtime.openCodePairingLink(project, baseUrl)
-            }
-        } catch (e: Exception) {
-            error = e.message ?: "Could not create a pairing link."
-        }
-    }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(22.dp), color = Surface1, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
-            Column(Modifier.padding(18.dp)) {
-                Text("OpenCode viewer", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Pair Pocket with the official OpenCode app once. It will show all OpenCode sessions from this phone.",
-                    color = TextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-                Spacer(Modifier.height(14.dp))
-                when {
-                    link != null -> {
-                        Text(
-                            link!!,
-                            color = TextPrimary,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            fontFamily = Mono,
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface2).padding(12.dp)
-                        )
-                        if (!installed) {
-                            Spacer(Modifier.height(10.dp))
-                            Text("The official OpenCode app is not installed on this phone.", color = Danger, fontSize = 12.sp)
-                        }
-                    }
-                    error != null -> {
-                        Text(error!!, color = Danger, fontSize = 13.sp)
-                    }
-                    else -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Accent)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Creating pairing link…", color = TextSecondary, fontSize = 13.sp)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (link != null) {
-                        Button(
-                            onClick = {
-                                val deepLink = openCodePairingDeepLink(link!!)
-                                if (deepLink != null) launchOfficialOpenCode(context, deepLink)
-                            },
-                            enabled = installed,
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = Bg,
-                                disabledContainerColor = Surface2,
-                                disabledContentColor = TextMuted
-                            )
-                        ) { Text("Open OpenCode", fontWeight = FontWeight.SemiBold) }
-                        OutlinedButton(
-                            onClick = { copyToClipboard(context, "OpenCode pairing link", link!!) },
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) { Text("Copy link", color = Link) }
-                    }
-                    if (error != null) {
-                        Button(
-                            onClick = { attempt++ },
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Bg)
-                        ) { Text("Retry", fontWeight = FontWeight.SemiBold) }
-                    }
-                    TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("Close", color = TextSecondary)
-                    }
-                }
-            }
-        }
     }
 }
 
