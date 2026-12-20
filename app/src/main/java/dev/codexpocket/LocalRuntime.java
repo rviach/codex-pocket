@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.UUID;
 import java.util.zip.GZIPInputStream;
@@ -1023,6 +1024,27 @@ final class LocalRuntime {
         });
         if (exit != 0) throw new IOException("Could not load OpenCode model list.");
         return models;
+    }
+
+    String openCodePairingLink(File project, String publicBaseUrl) throws Exception {
+        if (publicBaseUrl == null || !publicBaseUrl.matches("https?://[A-Za-z0-9.:\\[\\]-]+")) {
+            throw new IOException("Invalid viewer address.");
+        }
+        prepare(project);
+        StringBuilder output = new StringBuilder();
+        String script = "opencode service start >/dev/null 2>&1 || true; sleep 1; opencode pair --url "
+            + shellQuote(publicBaseUrl);
+        int exit = runLinux(project, "/workspace", false, script, line -> {
+            synchronized (output) {
+                if (output.length() < 32000) output.append(line).append('\n');
+            }
+        });
+        Matcher matcher = Pattern.compile("https?://[^\\s<>\"']+/auth/connect/[A-Za-z0-9_-]+")
+            .matcher(output.toString());
+        if (matcher.find()) return matcher.group();
+        throw new IOException(exit == 0
+            ? "OpenCode did not return a pairing link."
+            : "Could not create an OpenCode pairing link.");
     }
 
     private String withAttachmentPaths(File project, String prompt, List<File> attachments) {
