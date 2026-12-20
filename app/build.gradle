@@ -1,4 +1,8 @@
-plugins { id 'com.android.application' }
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
 
 def runtimeDir = layout.buildDirectory.dir('generated/runtime')
 def runtimeScript = rootProject.file('scripts/native-runtime.py')
@@ -15,13 +19,31 @@ android {
     namespace 'dev.codexpocket'
     compileSdk 35
     defaultConfig {
-        applicationId 'dev.codexpocket'
+        applicationId System.getenv('POCKET_APPLICATION_ID') ?: 'dev.codexpocket'
         minSdk 26
         targetSdk 35
         versionCode 30
         versionName '0.9.0'
         ndk { abiFilters 'arm64-v8a' }
     }
+    signingConfigs {
+        pocket {
+            storeFile file(System.getenv('POCKET_KEYSTORE') ?: '/home/viach/.local/share/pocket-agents-signing/laptop-debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.pocket }
+        release { signingConfig signingConfigs.pocket; minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    buildFeatures { compose true }
     sourceSets.main {
         jniLibs.srcDir runtimeDir.map { it.dir('jniLibs') }
         assets.srcDir runtimeDir.map { it.dir('assets') }
@@ -37,4 +59,12 @@ tasks.named('preBuild').configure { dependsOn prepareRuntime }
 dependencies {
     implementation 'androidx.annotation:annotation:1.3.0'
     implementation 'org.tukaani:xz:1.10'
+    implementation platform('androidx.compose:compose-bom:2024.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 }
