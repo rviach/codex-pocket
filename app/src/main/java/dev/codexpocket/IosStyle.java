@@ -9,16 +9,16 @@ import android.view.Gravity;
 import android.widget.TextView;
 
 final class IosStyle {
-    static int BACKGROUND = 0xff000000;
-    static int SURFACE = 0xff1c1c1e;
-    static int ELEVATED = 0xff2c2c2e;
-    static int SEPARATOR = 0xff38383a;
-    static int TEXT = 0xfff5f5f7;
-    static int SECONDARY = 0xffaeb0b8;
-    static int BLUE = 0xff409cff;
-    static int BUBBLE = 0xff0054bc;
-    static int RIPPLE = 0x32ffffff;
-    static int HANDLE = 0xff64646a;
+    static int BACKGROUND = 0xff0f0f0f;
+    static int SURFACE = 0xff1c1c1c;
+    static int ELEVATED = 0xff2e2e2e;
+    static int SEPARATOR = 0xff2d2d2d;
+    static int TEXT = 0xffededed;
+    static int SECONDARY = 0xffaeaeae;
+    static int BLUE = 0xffa2bcff;
+    static int BUBBLE = 0xff3a3a3a;
+    static int RIPPLE = 0x33ffffff;
+    static int HANDLE = 0xff8a8a8a;
     static boolean DARK = true;
 
     static int[] snapshot() {
@@ -29,16 +29,16 @@ final class IosStyle {
     static void useDarkPalette(boolean dark) {
         DARK = dark;
         if (dark) {
-            BACKGROUND = 0xff000000;
-            SURFACE = 0xff1c1c1e;
-            ELEVATED = 0xff2c2c2e;
-            SEPARATOR = 0xff38383a;
-            TEXT = 0xfff5f5f7;
-            SECONDARY = 0xffaeb0b8;
-            BLUE = 0xff409cff;
-            BUBBLE = 0xff0054bc;
-            RIPPLE = 0x32ffffff;
-            HANDLE = 0xff64646a;
+            BACKGROUND = 0xff0f0f0f;
+            SURFACE = 0xff1c1c1c;
+            ELEVATED = 0xff2e2e2e;
+            SEPARATOR = 0xff2d2d2d;
+            TEXT = 0xffededed;
+            SECONDARY = 0xffaeaeae;
+            BLUE = 0xffa2bcff;
+            BUBBLE = 0xff3a3a3a;
+            RIPPLE = 0x33ffffff;
+            HANDLE = 0xff8a8a8a;
         } else {
             BACKGROUND = 0xfff5f6f8;
             SURFACE = 0xffffffff;

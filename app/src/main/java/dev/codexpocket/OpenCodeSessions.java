@@ -15,8 +15,13 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -36,6 +41,38 @@ final class OpenCodeSessions {
         }
     }
 
+    static final Pattern FILE_BLOCK = Pattern.compile("(?s)\\n*<file name=\"([^\"]+)\">.*?</file>\\s*");
+
+    static final class Attachment {
+        final String name;
+        final String mime;
+        final String data;
+
+        Attachment(String name, String mime, String data) {
+            this.name = name == null || name.isEmpty() ? "file" : name;
+            this.mime = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
+            this.data = data;
+        }
+
+        public boolean isImage() {
+            return data != null && !data.isEmpty() && mime.toLowerCase(java.util.Locale.ROOT).startsWith("image/");
+        }
+    }
+
+    static final class Model {
+        final String id;
+        final String name;
+        final String provider;
+        final List<String> variants;
+
+        public Model(String id, String name, String provider, List<String> variants) {
+            this.id = id;
+            this.name = name == null || name.isEmpty() ? id : name;
+            this.provider = provider == null ? "" : provider;
+            this.variants = variants == null ? Collections.emptyList() : variants;
+        }
+    }
+
     static final class Entry {
         static final int USER = 1;
         static final int ASSISTANT = 2;
@@ -47,22 +84,37 @@ final class OpenCodeSessions {
         final String toolName;
         final JSONObject toolInput;
         final JSONObject toolState;
+        final List<Attachment> attachments;
 
-        private Entry(int kind, String text, String toolName, JSONObject toolInput, JSONObject toolState) {
+        private Entry(int kind, String text, String toolName, JSONObject toolInput, JSONObject toolState,
+                      List<Attachment> attachments) {
             this.kind = kind;
             this.text = text == null ? "" : text;
             this.toolName = toolName == null ? "tool" : toolName;
             this.toolInput = toolInput;
             this.toolState = toolState;
+            this.attachments = attachments == null ? Collections.emptyList() : attachments;
         }
 
-        static Entry text(int kind, String text) {
-            return new Entry(kind, text, null, null, null);
+        public static Entry text(int kind, String text) {
+            return new Entry(kind, text, null, null, null, Collections.emptyList());
         }
 
-        static Entry tool(String name, JSONObject state) {
+        public static Entry user(String text, List<Attachment> attachments) {
+            return new Entry(USER, text, null, null, null, attachments);
+        }
+
+        public static Entry assistant(String text) {
+            return text(ASSISTANT, text);
+        }
+
+        public static Entry thinking(String text) {
+            return text(THINKING, text);
+        }
+
+        public static Entry tool(String name, JSONObject state) {
             JSONObject input = state == null ? null : state.optJSONObject("input");
-            return new Entry(TOOL, "", name, input, state);
+            return new Entry(TOOL, "", name, input, state, Collections.emptyList());
         }
     }
 
@@ -86,6 +138,23 @@ final class OpenCodeSessions {
 
     boolean available() {
         return database.isFile();
+    }
+
+    static JSONObject serviceInfo(File agentHome) {
+        try {
+            File file = new File(agentHome, ".local/state/opencode/service.json");
+            if (!file.isFile()) return null;
+            JSONObject service = SessionHistory.parse(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            if (service == null) return null;
+            String url = service.optString("url", "");
+            if (url.isEmpty()) return null;
+            JSONObject info = new JSONObject();
+            info.put("url", url.endsWith("/") ? url.substring(0, url.length() - 1) : url);
+            info.put("password", service.optString("password", ""));
+            return info;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private JSONObject serviceInfo() {
@@ -217,7 +286,27 @@ final class OpenCodeSessions {
         String type = message.optString("type", "");
         if ("user".equals(type)) {
             String text = message.isNull("text") ? "" : message.optString("text", "");
-            if (!text.trim().isEmpty()) entries.add(Entry.text(Entry.USER, text));
+            List<Attachment> attachments = new ArrayList<>();
+            JSONArray files = message.optJSONArray("files");
+            if (files != null) {
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject file = files.optJSONObject(i);
+                    if (file == null) continue;
+                    String name = file.optString("name", "file");
+                    String mime = file.optString("mime", "application/octet-stream");
+                    String data = file.isNull("data") ? null : file.optString("data", null);
+                    attachments.add(new Attachment(name, mime, data));
+                }
+            }
+            Matcher blocks = FILE_BLOCK.matcher(text);
+            StringBuffer display = new StringBuffer();
+            while (blocks.find()) {
+                attachments.add(new Attachment(blocks.group(1), "text/plain", null));
+                blocks.appendReplacement(display, "");
+            }
+            blocks.appendTail(display);
+            String shown = display.toString().trim();
+            if (!shown.isEmpty() || !attachments.isEmpty()) entries.add(Entry.user(shown, attachments));
             return;
         }
         if (!"assistant".equals(type)) return;
@@ -239,6 +328,39 @@ final class OpenCodeSessions {
                 entries.add(Entry.tool(part.optString("name", "tool"), state));
             }
         }
+    }
+
+    List<Model> models() {
+        List<Model> models = new ArrayList<>();
+        try {
+            JSONObject service = serviceInfo();
+            if (service == null) return models;
+            JSONObject result = apiGet(service, "/api/model");
+            JSONArray data = result.optJSONArray("data");
+            if (data == null) return models;
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                if (item == null) continue;
+                String provider = item.optString("providerID", "");
+                String modelID = item.optString("modelID", item.optString("id", ""));
+                if (provider.isEmpty() || modelID.isEmpty()) continue;
+                String id = provider + "/" + modelID;
+                if (!seen.add(id)) continue;
+                List<String> variants = new ArrayList<>();
+                JSONArray vs = item.optJSONArray("variants");
+                if (vs != null) {
+                    for (int j = 0; j < vs.length(); j++) {
+                        JSONObject variant = vs.optJSONObject(j);
+                        String variantId = variant == null ? "" : variant.optString("id", "");
+                        if (!variantId.isEmpty()) variants.add(variantId);
+                    }
+                }
+                models.add(new Model(id, item.optString("name", modelID), provider, variants));
+            }
+        } catch (Exception ignored) {
+        }
+        return models;
     }
 
     List<Entry> entries(String sessionId) {

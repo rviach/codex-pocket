@@ -5,12 +5,15 @@ package dev.codexpocket
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -56,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,6 +98,182 @@ enum class Screen { Chat, Projects, Terminal, Providers, Settings }
 
 private data class ProviderInfo(val name: String, val icon: Int, val installable: Boolean = true)
 
+private data class PendingTurn(val text: String, val files: List<File> = emptyList())
+
+private class LiveFlags {
+    var flushPosted = false
+    var refreshPosted = false
+}
+
+private fun relativeTime(millis: Long): String {
+    if (millis <= 0L) return ""
+    val now = System.currentTimeMillis()
+    val diff = now - millis
+    return when {
+        diff < 60_000L -> "Just now"
+        diff < 3_600_000L -> "${diff / 60_000L}m ago"
+        diff < 86_400_000L -> SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date(millis))
+        diff < 172_800_000L -> "Yesterday"
+        else -> SimpleDateFormat("MMM d", Locale.ENGLISH).format(Date(millis))
+    }
+}
+
+private fun newOpenCodeSessionId(): String =
+    "ses_" + UUID.randomUUID().toString().replace("-", "")
+
+private fun modelBase(model: String): String = model.substringBefore('#')
+
+private fun modelVariant(model: String): String =
+    if (model.contains('#')) model.substringAfterLast('#') else ""
+
+private fun modelLabel(model: String, models: List<OpenCodeSessions.Model>): String {
+    if (model.isBlank()) return "Default model"
+    val base = modelBase(model)
+    val name = models.firstOrNull { it.id == base }?.name ?: base.substringAfterLast('/')
+    val variant = modelVariant(model)
+    return if (variant.isEmpty()) name else "$name · $variant"
+}
+
+private fun isImageFile(file: File): Boolean = when (file.extension.lowercase(Locale.ROOT)) {
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif" -> true
+    else -> false
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.ENGLISH, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
+
+private class LiveTranscript {
+    private class Part(
+        val kind: Int,
+        val text: StringBuilder = StringBuilder(),
+        var toolName: String = "tool",
+        var toolInput: JSONObject? = null,
+        var toolStatus: String = "running",
+        var toolContent: JSONArray? = null,
+        var toolMetadata: JSONObject? = null,
+        var toolError: String? = null
+    )
+
+    private val parts = LinkedHashMap<String, Part>()
+
+    fun clear() {
+        parts.clear()
+    }
+
+    fun onEvent(type: String, data: JSONObject): Boolean {
+        val message = data.optString("assistantMessageID", "")
+        val ordinal = data.optString("ordinal", data.optString("textID", data.optString("reasoningID", "")))
+        val toolKey = "tool:" + data.optString("id", data.optString("callID", ""))
+        val normalized = if (type.startsWith("session.next.")) "session." + type.removePrefix("session.next.") else type
+        return when (normalized) {
+            "session.reasoning.started" -> {
+                parts.putIfAbsent("r:$message:$ordinal", Part(OpenCodeSessions.Entry.THINKING))
+                true
+            }
+            "session.reasoning.delta" -> {
+                val part = parts.getOrPut("r:$message:$ordinal") { Part(OpenCodeSessions.Entry.THINKING) }
+                part.text.append(data.optString("delta", ""))
+                true
+            }
+            "session.reasoning.ended" -> {
+                val part = parts.getOrPut("r:$message:$ordinal") { Part(OpenCodeSessions.Entry.THINKING) }
+                val full = data.optString("text", "")
+                if (full.isNotEmpty()) {
+                    part.text.setLength(0)
+                    part.text.append(full)
+                }
+                true
+            }
+            "session.text.started" -> {
+                val key = "t:$message:$ordinal"
+                parts.putIfAbsent(key, Part(OpenCodeSessions.Entry.ASSISTANT))
+                true
+            }
+            "session.text.delta" -> {
+                val key = "t:$message:$ordinal"
+                val part = parts.getOrPut(key) { Part(OpenCodeSessions.Entry.ASSISTANT) }
+                part.text.append(data.optString("delta", ""))
+                true
+            }
+            "session.text.ended" -> {
+                val key = "t:$message:$ordinal"
+                val part = parts.getOrPut(key) { Part(OpenCodeSessions.Entry.ASSISTANT) }
+                val full = data.optString("text", "")
+                if (full.isNotEmpty()) {
+                    part.text.setLength(0)
+                    part.text.append(full)
+                }
+                true
+            }
+            "session.tool.input.started" -> {
+                if (toolKey == "tool:") return false
+                val part = parts.getOrPut(toolKey) { Part(OpenCodeSessions.Entry.TOOL) }
+                val name = data.optString("name", data.optString("tool", ""))
+                if (name.isNotEmpty()) part.toolName = name
+                part.toolStatus = "running"
+                true
+            }
+            "session.tool.called" -> {
+                if (toolKey == "tool:") return false
+                val part = parts.getOrPut(toolKey) { Part(OpenCodeSessions.Entry.TOOL) }
+                val name = data.optString("tool", data.optString("name", ""))
+                if (name.isNotEmpty()) part.toolName = name
+                part.toolInput = data.optJSONObject("input")
+                part.toolStatus = "running"
+                true
+            }
+            "session.tool.success" -> {
+                if (toolKey == "tool:") return false
+                val part = parts.getOrPut(toolKey) { Part(OpenCodeSessions.Entry.TOOL) }
+                part.toolStatus = "completed"
+                part.toolContent = data.optJSONArray("content")
+                part.toolMetadata = data.optJSONObject("metadata")
+                true
+            }
+            "session.tool.failed" -> {
+                if (toolKey == "tool:") return false
+                val part = parts.getOrPut(toolKey) { Part(OpenCodeSessions.Entry.TOOL) }
+                part.toolStatus = "error"
+                val error = data.opt("error")
+                part.toolError = when (error) {
+                    is JSONObject -> error.optString("message").ifEmpty { error.optString("type", "Tool failed") }
+                    is String -> error
+                    else -> "Tool failed"
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun snapshot(): List<OpenCodeSessions.Entry> {
+        val result = ArrayList<OpenCodeSessions.Entry>(parts.size)
+        for (part in parts.values) {
+            when (part.kind) {
+                OpenCodeSessions.Entry.THINKING -> if (part.text.isNotBlank()) {
+                    result.add(OpenCodeSessions.Entry.thinking(part.text.toString()))
+                }
+                OpenCodeSessions.Entry.ASSISTANT -> if (part.text.isNotBlank()) {
+                    result.add(OpenCodeSessions.Entry.assistant(part.text.toString()))
+                }
+                OpenCodeSessions.Entry.TOOL -> {
+                    val state = JSONObject()
+                    state.put("status", part.toolStatus)
+                    part.toolInput?.let { state.put("input", it) }
+                    part.toolContent?.let { state.put("content", it) }
+                    part.toolMetadata?.let { state.put("metadata", it) }
+                    part.toolError?.let { state.put("error", JSONObject().put("message", it)) }
+                    result.add(OpenCodeSessions.Entry.tool(part.toolName, state))
+                }
+            }
+        }
+        return result
+    }
+}
+
 private val PROVIDERS = listOf(
     ProviderInfo("Codex", R.drawable.ic_openai_provider),
     ProviderInfo("Claude Code", R.drawable.ic_claude_provider),
@@ -107,8 +289,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getPreferences(Context.MODE_PRIVATE)
-        window.statusBarColor = android.graphics.Color.parseColor("#0A0C12")
-        window.navigationBarColor = android.graphics.Color.parseColor("#0A0C12")
+        window.statusBarColor = android.graphics.Color.parseColor("#161616")
+        window.navigationBarColor = android.graphics.Color.parseColor("#161616")
         setContent { PocketTheme { PocketApp(this, prefs) } }
     }
 }
@@ -168,6 +350,13 @@ private fun toolDetails(entry: OpenCodeSessions.Entry): String {
     }
     val meta = state?.optJSONObject("metadata")
     if (meta != null && meta.has("exit")) sb.append("\n\nExit code: ").append(meta.optInt("exit"))
+    when (val error = state?.opt("error")) {
+        is JSONObject -> {
+            val message = error.optString("message").ifEmpty { error.optString("type", "") }
+            if (message.isNotEmpty()) sb.append("\n\n").append(message)
+        }
+        is String -> if (error.isNotEmpty()) sb.append("\n\n").append(error)
+    }
     return sb.toString()
 }
 
@@ -179,6 +368,8 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val liveFlags = remember { LiveFlags() }
+    val liveBuilder = remember { LiveTranscript() }
 
     val projectsRoot = remember { File(context.filesDir, "projects").apply { mkdirs() } }
     var project by remember {
@@ -190,17 +381,27 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
     var sessionId by remember { mutableStateOf(prefs.getString("agent_session:OpenCode:${project.name}", "") ?: "") }
     var entries by remember { mutableStateOf<List<OpenCodeSessions.Entry>>(emptyList()) }
     var olderCursor by remember { mutableStateOf<String?>(null) }
-    var shown by remember { mutableIntStateOf(100) }
     var loadingHistory by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    var pendingUser by remember { mutableStateOf<String?>(null) }
+    var pendingTurn by remember { mutableStateOf<PendingTurn?>(null) }
     var model by remember { mutableStateOf(prefs.getString("agent_model:OpenCode", "") ?: "") }
     var showTools by remember { mutableStateOf(prefs.getBoolean("show_tool_activity", true)) }
     var scrollTick by remember { mutableIntStateOf(0) }
+    var liveEntries by remember { mutableStateOf<List<OpenCodeSessions.Entry>>(emptyList()) }
+    var liveRevision by remember { mutableIntStateOf(0) }
+    var liveRunning by remember { mutableStateOf(false) }
+    var liveSessionId by remember { mutableStateOf(sessionId) }
+    var runningSessions by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var models by remember { mutableStateOf<List<OpenCodeSessions.Model>>(emptyList()) }
+    var modelsLoading by remember { mutableStateOf(false) }
+    var modelsError by remember { mutableStateOf<String?>(null) }
     var newProjectName by remember { mutableStateOf<String?>(null) }
     var terminalCommand by remember { mutableStateOf<String?>(null) }
+    var terminal by remember { mutableStateOf<PocketTerminal?>(null) }
+    var terminalError by remember { mutableStateOf<String?>(null) }
     val openCodeInstalled = remember { mutableStateOf(runtime.providerInstalled("OpenCode")) }
+    val currentTitle = sessions.firstOrNull { it.id == sessionId }?.title ?: ""
 
     fun refreshSessions() {
         scope.launch {
@@ -209,8 +410,46 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         }
     }
 
+    fun loadModels(force: Boolean = false, allowCli: Boolean = false) {
+        if (modelsLoading) return
+        if (!force && models.isNotEmpty()) return
+        modelsLoading = true
+        modelsError = null
+        scope.launch {
+            var loaded = withContext(Dispatchers.IO) { sessionsStore.models() }
+            var failure: String? = null
+            if (loaded.isEmpty() && allowCli) {
+                try {
+                    val ids = withContext(Dispatchers.IO) { runtime.agentModels(project) }
+                    loaded = ids.map { id ->
+                        OpenCodeSessions.Model(id, id.substringAfterLast('/'), id.substringBefore('/'), emptyList())
+                    }
+                } catch (e: Exception) {
+                    failure = e.message ?: "Could not load models."
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                models = loaded
+                modelsError = null
+            } else if (models.isEmpty() && (failure != null || allowCli)) {
+                modelsError = failure ?: "No models available."
+            }
+            modelsLoading = false
+        }
+    }
+
+    fun resetLive() {
+        liveBuilder.clear()
+        liveEntries = emptyList()
+        liveRunning = false
+        liveRevision++
+    }
+
     fun loadSession(id: String, scrollBottom: Boolean = true) {
         sessionId = id
+        liveSessionId = id
+        resetLive()
+        status = ""
         if (id.isNotEmpty()) prefs.edit().putString("agent_session:OpenCode:${project.name}", id).apply()
         loadingHistory = true
         scope.launch {
@@ -220,7 +459,6 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
             if (sessionId == id) {
                 entries = page.entries
                 olderCursor = page.nextCursor
-                shown = page.entries.size
             }
             loadingHistory = false
             if (scrollBottom) scrollTick++
@@ -235,10 +473,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         scope.launch {
             val page = withContext(Dispatchers.IO) { sessionsStore.transcriptPage(sid, cursor) }
             if (sessionId == sid) {
-                if (page.entries.isNotEmpty()) {
-                    entries = page.entries + entries
-                    shown = entries.size
-                }
+                if (page.entries.isNotEmpty()) entries = page.entries + entries
                 olderCursor = page.nextCursor
             }
             loadingHistory = false
@@ -251,17 +486,21 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         val saved = prefs.getString("agent_session:OpenCode:${next.name}", "") ?: ""
         entries = emptyList()
         sessionId = saved
+        liveSessionId = saved
+        resetLive()
         if (saved.isNotEmpty()) loadSession(saved) else refreshSessions()
         screen = Screen.Chat
     }
 
     fun startNewChat() {
         sessionId = ""
+        liveSessionId = ""
+        resetLive()
         prefs.edit().remove("agent_session:OpenCode:${project.name}").apply()
         entries = emptyList()
         olderCursor = null
-        shown = 100
-        pendingUser = null
+        pendingTurn = null
+        status = ""
         screen = Screen.Chat
     }
 
@@ -273,29 +512,28 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
             return
         }
         val prompt = text.trim().ifEmpty { if (files.isNotEmpty()) "Please inspect the attached file(s)." else "" }
+        val sid = if (sessionId.isBlank()) newOpenCodeSessionId() else sessionId
+        sessionId = sid
+        liveSessionId = sid
+        prefs.edit().putString("agent_session:OpenCode:${project.name}", sid).apply()
+        liveBuilder.clear()
+        liveEntries = emptyList()
+        liveRevision++
+        liveRunning = true
         busy = true
         status = "Starting OpenCode…"
-        pendingUser = prompt
-        val sendSession = sessionId
+        pendingTurn = PendingTurn(prompt, files)
         scope.launch {
-            var newSession = sendSession
             var error: String? = null
             withContext(Dispatchers.IO) {
                 try {
-                    val exit = runtime.askAgent(
-                        "OpenCode", project, sendSession, model, "", prompt, files
-                    ) { line ->
+                    val exit = runtime.askAgent("OpenCode", project, sid, model, "", prompt, files) { line ->
                         val event = SessionHistory.parse(line)
                         if (event != null) {
                             when (event.optString("type")) {
-                                "agent.session" -> event.optString("session_id").takeIf { it.isNotEmpty() }?.let { newSession = it }
                                 "tool.activity" -> {
                                     val name = event.optJSONObject("item")?.optString("name") ?: "tool"
-                                    mainHandler.post { status = "Running ${prettyTool(name)}…" }
-                                }
-                                "item.completed" -> {
-                                    val itemType = event.optJSONObject("item")?.optString("type")
-                                    if (itemType == "agent_message") mainHandler.post { status = "Finishing…" }
+                                    mainHandler.post { if (sessionId == sid) status = "Running ${prettyTool(name)}…" }
                                 }
                             }
                         }
@@ -305,19 +543,24 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     error = e.message ?: "OpenCode failed."
                 }
             }
-            val sid = newSession.ifEmpty { sendSession }
-            sessionId = sid
-            if (sid.isNotEmpty()) prefs.edit().putString("agent_session:OpenCode:${project.name}", sid).apply()
-            val page = withContext(Dispatchers.IO) {
-                if (sid.isNotEmpty()) sessionsStore.transcriptPage(sid, null) else OpenCodeSessions.Page(emptyList(), null)
+            val page = withContext(Dispatchers.IO) { sessionsStore.transcriptPage(sid, null) }
+            if (sessionId == sid) {
+                entries = page.entries
+                olderCursor = page.nextCursor
+                liveBuilder.clear()
+                liveEntries = emptyList()
+                liveRevision++
+                liveRunning = false
+                pendingTurn = null
+                busy = false
+                status = ""
+                scrollTick++
+            } else {
+                busy = false
+                pendingTurn = null
+                liveRunning = false
+                status = ""
             }
-            entries = page.entries
-            olderCursor = page.nextCursor
-            shown = page.entries.size
-            pendingUser = null
-            busy = false
-            status = ""
-            scrollTick++
             refreshSessions()
             error?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         }
@@ -328,9 +571,138 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         status = "Stopping…"
     }
 
-    LaunchedEffect(busy, screen) {
-        if (busy || screen == Screen.Terminal) {
-            KeepAliveService.start(context, if (busy) "OpenCode is working…" else "Terminal session active")
+    fun scheduleSessionsRefresh() {
+        if (liveFlags.refreshPosted) return
+        liveFlags.refreshPosted = true
+        mainHandler.postDelayed({
+            liveFlags.refreshPosted = false
+            refreshSessions()
+        }, 350)
+    }
+
+    fun finishExternalRun(sid: String) {
+        if (busy) return
+        scope.launch {
+            delay(500)
+            if (sessionId == sid && !busy && !liveRunning) {
+                val page = withContext(Dispatchers.IO) { sessionsStore.transcriptPage(sid, null) }
+                if (sessionId == sid && !busy && !liveRunning) {
+                    entries = page.entries
+                    olderCursor = page.nextCursor
+                    liveBuilder.clear()
+                    liveEntries = emptyList()
+                    liveRevision++
+                    liveRunning = false
+                    status = ""
+                    scrollTick++
+                }
+            }
+            refreshSessions()
+        }
+    }
+
+    fun handleLiveEvent(event: JSONObject) {
+        val rawType = event.optString("type")
+        if (rawType.isEmpty()) return
+        val data = event.optJSONObject("data") ?: event.optJSONObject("properties") ?: JSONObject()
+        val sid = data.optString("sessionID", data.optString("sessionId", ""))
+        when (rawType) {
+            "session.created", "session.updated", "session.renamed", "session.deleted", "session.status" -> scheduleSessionsRefresh()
+        }
+        if (rawType == "session.execution.started" && sid.isNotEmpty()) {
+            runningSessions = runningSessions + sid
+            if (sid == liveSessionId) {
+                liveBuilder.clear()
+                liveEntries = emptyList()
+                liveRevision++
+                liveRunning = true
+                if (status.isBlank() || !busy) status = "Starting OpenCode…"
+                if (!busy) {
+                    scope.launch {
+                        val page = withContext(Dispatchers.IO) { sessionsStore.transcriptPage(sid, null) }
+                        if (sessionId == sid && liveSessionId == sid && !busy) {
+                            entries = page.entries
+                            olderCursor = page.nextCursor
+                            scrollTick++
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if ((rawType == "session.execution.succeeded" || rawType == "session.execution.failed") && sid.isNotEmpty()) {
+            runningSessions = runningSessions - sid
+            if (sid == liveSessionId) {
+                if (rawType == "session.execution.failed") {
+                    val error = data.opt("error")
+                    status = when (error) {
+                        is JSONObject -> error.optString("message").ifEmpty { error.optString("type", "OpenCode failed.") }
+                        is String -> error
+                        else -> "OpenCode failed."
+                    }
+                }
+                liveRunning = false
+                finishExternalRun(sid)
+            }
+            return
+        }
+        if (rawType == "session.idle" && sid.isNotEmpty()) {
+            runningSessions = runningSessions - sid
+            if (sid == liveSessionId) {
+                liveRunning = false
+                finishExternalRun(sid)
+            }
+            return
+        }
+        if (sid.isEmpty() || sid != liveSessionId) return
+        if (rawType == "session.error") {
+            val error = data.opt("error")
+            status = when (error) {
+                is JSONObject -> error.optString("message").ifEmpty { error.optString("type", "OpenCode error") }
+                is String -> error
+                else -> "OpenCode error"
+            }
+        }
+        val normalized = if (rawType.startsWith("session.next.")) {
+            "session." + rawType.removePrefix("session.next.")
+        } else rawType
+        val changed = liveBuilder.onEvent(normalized, data)
+        when (normalized) {
+            "session.reasoning.started", "session.reasoning.delta" -> if (liveRunning || busy) status = "Thinking…"
+            "session.text.started", "session.text.delta" -> if (liveRunning || busy) status = "Writing…"
+            "session.tool.input.started", "session.tool.called" -> {
+                val tool = data.optString("name", data.optString("tool", "tool"))
+                if (liveRunning || busy) status = "Running ${prettyTool(tool)}…"
+            }
+            "session.tool.success", "session.tool.failed" -> if (liveRunning || busy) status = "Working…"
+        }
+        if (changed) {
+            if (!liveFlags.flushPosted) {
+                liveFlags.flushPosted = true
+                mainHandler.postDelayed({
+                    liveFlags.flushPosted = false
+                    liveEntries = liveBuilder.snapshot()
+                    liveRevision++
+                }, 45)
+            }
+        }
+    }
+
+    val events = remember {
+        OpenCodeEvents(runtime.agentHome()) { event -> mainHandler.post { handleLiveEvent(event) } }
+    }
+    DisposableEffect(Unit) {
+        events.start()
+        onDispose {
+            events.stop()
+            terminal?.dispose()
+            terminal = null
+        }
+    }
+
+    LaunchedEffect(busy, screen, liveRunning) {
+        if (busy || liveRunning || screen == Screen.Terminal) {
+            KeepAliveService.start(context, if (busy || liveRunning) "OpenCode is working…" else "Terminal session active")
         } else {
             KeepAliveService.stop(context)
         }
@@ -339,14 +711,27 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
     LaunchedEffect(Unit) {
         projectsRoot.mkdirs()
         refreshSessions()
+        loadModels(force = true)
         val saved = prefs.getString("agent_session:OpenCode:${project.name}", "") ?: ""
         if (saved.isNotEmpty()) loadSession(saved) else refreshSessions()
+    }
+
+    val drawerOpen by remember { derivedStateOf { drawerState.isOpen } }
+    LaunchedEffect(drawerOpen) {
+        if (drawerOpen) {
+            refreshSessions()
+            while (true) {
+                delay(3000)
+                refreshSessions()
+            }
+        }
     }
 
     BackHandler(enabled = screen != Screen.Chat) { screen = Screen.Chat }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = screen != Screen.Terminal,
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier.width(326.dp).fillMaxHeight(),
@@ -360,6 +745,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     screen = screen,
                     sessions = sessions,
                     selectedSession = sessionId,
+                    runningSessions = runningSessions,
                     onNewChat = {
                         startNewChat()
                         scope.launch { drawerState.close() }
@@ -384,26 +770,38 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                 Screen.Chat -> ChatScreen(
                     runtime = runtime,
                     project = project,
-                    sessionsStore = sessionsStore,
                     sessionId = sessionId,
+                    sessionTitle = currentTitle,
                     entries = entries,
-                    shown = shown,
+                    liveEntries = liveEntries,
+                    liveRunning = liveRunning,
+                    liveRevision = liveRevision,
                     hasEarlier = olderCursor != null,
                     loadingHistory = loadingHistory,
                     busy = busy,
                     status = status,
-                    pendingUser = pendingUser,
+                    pending = pendingTurn,
                     model = model,
+                    models = models,
+                    modelsLoading = modelsLoading,
+                    modelsError = modelsError,
                     showTools = showTools,
                     scrollTick = scrollTick,
                     openCodeInstalled = openCodeInstalled.value,
-                    onMenu = { refreshSessions(); scope.launch { drawerState.open() } },
+                    onMenu = {
+                        refreshSessions()
+                        scope.launch { drawerState.open() }
+                    },
                     onProject = { screen = Screen.Projects },
                     onNewChat = { startNewChat() },
                     onSend = { text, files -> sendPrompt(text, files) },
                     onStop = { stopPrompt() },
                     onLoadEarlier = { loadEarlier() },
-                    onModel = { model = it; prefs.edit().putString("agent_model:OpenCode", it).apply() },
+                    onModel = {
+                        model = it
+                        prefs.edit().putString("agent_model:OpenCode", it).apply()
+                    },
+                    onRefreshModels = { loadModels(force = true, allowCli = models.isEmpty()) },
                     onInstall = { screen = Screen.Providers }
                 )
                 Screen.Projects -> ProjectsScreen(
@@ -418,6 +816,10 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     project = project,
                     command = terminalCommand,
                     onCommandHandled = { terminalCommand = null },
+                    pane = terminal,
+                    onPane = { terminal = it },
+                    error = terminalError,
+                    onError = { terminalError = it },
                     onMenu = { scope.launch { drawerState.open() } }
                 )
                 Screen.Providers -> ProvidersScreen(
@@ -444,7 +846,6 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         }
     }
 }
-
 private fun copyAttachment(context: Context, project: File, uri: Uri): File? {
     return try {
         val dir = File(project, ".pocket/attachments").apply { mkdirs() }
@@ -458,11 +859,19 @@ private fun copyAttachment(context: Context, project: File, uri: Uri): File? {
         }
         var safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "file" }
         if (!safe.contains('.')) {
-            if (mime == "image/png") safe += ".png"
-            else if (mime == "image/jpeg" || mime == "image/jpg") safe += ".jpg"
-            else if (mime == "image/webp") safe += ".webp"
+            safe += when (mime.lowercase(Locale.ROOT)) {
+                "image/png" -> ".png"
+                "image/jpeg", "image/jpg" -> ".jpg"
+                "image/webp" -> ".webp"
+                "image/gif" -> ".gif"
+                "image/heic", "image/heif" -> ".heic"
+                "application/pdf" -> ".pdf"
+                "text/plain" -> ".txt"
+                else -> ""
+            }
         }
-        val output = File(dir, UUID.randomUUID().toString().take(8) + "-" + safe)
+        val folder = File(dir, UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+        val output = File(folder, safe)
         context.contentResolver.openInputStream(uri)?.use { input ->
             output.outputStream().use { stream -> input.copyTo(stream) }
         } ?: return null
@@ -567,6 +976,7 @@ private fun DrawerContent(
     screen: Screen,
     sessions: List<OpenCodeSessions.Session>,
     selectedSession: String,
+    runningSessions: Set<String>,
     onNewChat: () -> Unit,
     onSession: (OpenCodeSessions.Session) -> Unit,
     onScreen: (Screen) -> Unit,
@@ -616,7 +1026,7 @@ private fun DrawerContent(
             )
         }
         sessions.forEach { item ->
-            SessionRow(item, item.id == selectedSession) { onSession(item) }
+            SessionRow(item, item.id == selectedSession, item.id in runningSessions) { onSession(item) }
         }
         Spacer(Modifier.height(10.dp))
         DividerLine(Modifier.padding(horizontal = 16.dp))
@@ -652,7 +1062,7 @@ private fun DrawerRow(icon: Int, title: String, selected: Boolean, onClick: () -
 }
 
 @Composable
-private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, onClick: () -> Unit) {
+private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, running: Boolean, onClick: () -> Unit) {
     val title = item.title.ifBlank { "Untitled session" }.replace('\n', ' ')
     Row(
         modifier = Modifier
@@ -661,14 +1071,22 @@ private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, onClic
             .clip(RoundedCornerShape(14.dp))
             .background(if (selected) AccentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Image(
-            painter = painterResource(R.drawable.ic_opencode_provider),
-            contentDescription = null,
-            modifier = Modifier.size(22.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Image(
+                painter = painterResource(R.drawable.ic_opencode_provider),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp)
+            )
+            if (running) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).offset(x = 3.dp, y = 3.dp).size(8.dp)
+                        .clip(CircleShape).background(Mint)
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -682,10 +1100,11 @@ private fun SessionRow(item: OpenCodeSessions.Session, selected: Boolean, onClic
             Text(
                 buildString {
                     if (selected) append("✓  ")
-                    append(dateLabel(item.updated))
+                    if (running) append("Working · ")
+                    append(relativeTime(item.updated))
                     if (item.messages > 0) append("  ${item.messages} messages")
                 },
-                color = if (selected) Link else TextMuted,
+                color = if (running) Link else if (selected) Link else TextMuted,
                 fontSize = 11.sp
             )
         }
@@ -721,16 +1140,21 @@ private fun TopBar(title: String, onMenu: () -> Unit, trailing: (@Composable Row
 private fun ChatScreen(
     runtime: LocalRuntime,
     project: File,
-    sessionsStore: OpenCodeSessions,
     sessionId: String,
+    sessionTitle: String,
     entries: List<OpenCodeSessions.Entry>,
-    shown: Int,
+    liveEntries: List<OpenCodeSessions.Entry>,
+    liveRunning: Boolean,
+    liveRevision: Int,
     hasEarlier: Boolean,
     loadingHistory: Boolean,
     busy: Boolean,
     status: String,
-    pendingUser: String?,
+    pending: PendingTurn?,
     model: String,
+    models: List<OpenCodeSessions.Model>,
+    modelsLoading: Boolean,
+    modelsError: String?,
     showTools: Boolean,
     scrollTick: Int,
     openCodeInstalled: Boolean,
@@ -741,56 +1165,66 @@ private fun ChatScreen(
     onStop: () -> Unit,
     onLoadEarlier: () -> Unit,
     onModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
     onInstall: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<File>>(emptyList()) }
-    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            val copied = uris.mapNotNull { copyAttachment(context, project, it) }
-            if (copied.isNotEmpty()) attachments = attachments + copied
-            if (copied.size < uris.size) Toast.makeText(context, "Could not attach some files.", Toast.LENGTH_SHORT).show()
-        }
-    }
+    var imagePreview by remember { mutableStateOf<File?>(null) }
     var detail by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var showModels by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
-    var modelsLoading by remember { mutableStateOf(false) }
-    var modelsError by remember { mutableStateOf<String?>(null) }
-    val total = entries.size
-    val start = maxOf(0, total - shown)
-    val rows = remember(entries, shown, showTools) {
-        buildChatRows(entries.subList(start, total), showTools)
-    }
+    var follow by remember { mutableStateOf(true) }
 
-    LaunchedEffect(scrollTick, pendingUser, busy, total) {
-        if (total == 0 && pendingUser == null) return@LaunchedEffect
-        delay(60)
-        var attempts = 0
-        while (attempts < 40) {
-            val count = listState.layoutInfo.totalItemsCount
-            if (count > 0) {
-                listState.scrollToItem(count - 1)
-                break
+    fun importAttachments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            val copied = withContext(Dispatchers.IO) { uris.mapNotNull { copyAttachment(context, project, it) } }
+            if (copied.isNotEmpty()) attachments = attachments + copied
+            if (copied.size < uris.size) {
+                Toast.makeText(context, "Could not attach some files.", Toast.LENGTH_SHORT).show()
             }
-            delay(40)
-            attempts++
         }
     }
 
-    LaunchedEffect(showModels) {
-        if (showModels && models.isEmpty() && !modelsLoading) {
-            modelsLoading = true
-            modelsError = null
-            try {
-                models = withContext(Dispatchers.IO) { runtime.agentModels(project) }
-            } catch (e: Exception) {
-                modelsError = e.message ?: "Could not load models."
-            }
-            modelsLoading = false
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        importAttachments(uris)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        importAttachments(uris)
+    }
+
+    val rows = remember(entries, showTools) { buildChatRows(entries, showTools) }
+    val liveRows = remember(liveEntries, showTools) { buildChatRows(liveEntries, showTools) }
+    val working = busy || liveRunning
+
+    LaunchedEffect(showModels, modelsLoading, models.isEmpty(), modelsError) {
+        if (showModels && !modelsLoading && models.isEmpty() && modelsError == null) onRefreshModels()
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val bottom = info.totalItemsCount == 0 || last >= info.totalItemsCount - 2
+            Pair(listState.isScrollInProgress, bottom)
+        }.collect { (scrolling, bottom) ->
+            if (bottom) follow = true else if (scrolling) follow = false
         }
+    }
+    LaunchedEffect(pending) {
+        if (pending != null) follow = true
+    }
+    LaunchedEffect(scrollTick) {
+        follow = true
+    }
+    LaunchedEffect(scrollTick, rows.size, liveRows.size, liveRevision, working, pending, follow) {
+        if (!follow) return@LaunchedEffect
+        withFrameNanos { }
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0) listState.scrollToItem(count - 1)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -799,26 +1233,45 @@ private fun ChatScreen(
                 Icon(painterResource(R.drawable.ic_menu), contentDescription = "Open menu", tint = TextPrimary)
             }
             Row(
-                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).clickable(onClick = onProject).padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onProject).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Image(painterResource(R.drawable.ic_opencode_provider), null, modifier = Modifier.size(20.dp), contentScale = ContentScale.Fit)
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        project.name,
+                        sessionTitle.ifBlank { project.name },
                         color = TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp)
+                        modifier = Modifier.widthIn(max = 210.dp)
                     )
-                    Text(
-                        if (sessionId.isEmpty()) "New OpenCode chat" else if (busy) "OpenCode working" else "OpenCode ready",
-                        color = if (busy) Link else TextMuted,
-                        fontSize = 11.sp
-                    )
+                    if (working) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Link))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                status.ifBlank { "OpenCode working…" },
+                                color = Link,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 190.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (sessionId.isEmpty()) "${project.name} · new chat" else project.name,
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 210.dp)
+                        )
+                    }
                 }
             }
             IconButton(onClick = onNewChat, modifier = Modifier.align(Alignment.CenterEnd)) {
@@ -844,51 +1297,79 @@ private fun ChatScreen(
             return@Column
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp)
-        ) {
-            if (total == 0 && pendingUser == null) {
-                item {
-                    EmptyChat(onNewChat)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 14.dp)
+            ) {
+                if (entries.isEmpty() && pending == null && liveEntries.isEmpty()) {
+                    item { EmptyChat(onNewChat) }
                 }
-            }
-            if (hasEarlier) {
-                item(key = "earlier") {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        OutlinedButton(onClick = onLoadEarlier, enabled = !loadingHistory) {
-                            Text(if (loadingHistory) "Loading…" else "Load earlier", color = Link)
+                if (hasEarlier) {
+                    item(key = "earlier") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            OutlinedButton(onClick = onLoadEarlier, enabled = !loadingHistory) {
+                                Text(if (loadingHistory) "Loading…" else "Load earlier", color = Link)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(
+                    items = rows,
+                    key = { index, _ -> "row-$index" }
+                ) { _, row ->
+                    when (row) {
+                        is ChatRow.Single -> EntryItem(row.entry) { title, body ->
+                            detail = Triple(title, body, row.entry.toolName)
+                        }
+                        is ChatRow.Steps -> StepGroupCard(row.entries) { title, body, toolName ->
+                            detail = Triple(title, body, toolName)
+                        }
+                    }
+                }
+                if (pending != null) {
+                    item(key = "pending_user") {
+                        UserBubble(pending.text, localFiles = pending.files)
+                    }
+                }
+                if (working) {
+                    item(key = "working") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Accent)
+                            Spacer(Modifier.width(10.dp))
+                            Text(status.ifBlank { "OpenCode is working…" }, color = TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+                itemsIndexed(
+                    items = liveRows,
+                    key = { index, _ -> "live-$index" }
+                ) { _, row ->
+                    when (row) {
+                        is ChatRow.Single -> EntryItem(row.entry) { title, body ->
+                            detail = Triple(title, body, row.entry.toolName)
+                        }
+                        is ChatRow.Steps -> StepGroupCard(row.entries) { title, body, toolName ->
+                            detail = Triple(title, body, toolName)
                         }
                     }
                 }
             }
-            itemsIndexed(
-                items = rows,
-                key = { index, _ -> "row-${start + index}" }
-            ) { _, row ->
-                when (row) {
-                    is ChatRow.Single -> EntryItem(row.entry) { title, body ->
-                        detail = Triple(title, body, row.entry.toolName)
-                    }
-                    is ChatRow.Steps -> StepGroupCard(row.entries) { title, body, toolName ->
-                        detail = Triple(title, body, toolName)
-                    }
-                }
-            }
-            if (pendingUser != null) {
-                item(key = "pending_user") { UserBubble(pendingUser) }
-            }
-            if (busy) {
-                item(key = "working") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Accent)
-                        Spacer(Modifier.width(10.dp))
-                        Text(status.ifBlank { "OpenCode is working…" }, color = TextSecondary, fontSize = 13.sp)
+            if (!follow) {
+                Surface(
+                    shape = CircleShape,
+                    color = Surface2,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Stroke),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(36.dp)
+                        .clip(CircleShape).clickable { follow = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("↓", color = TextPrimary, fontSize = 16.sp)
                     }
                 }
             }
@@ -899,8 +1380,11 @@ private fun ChatScreen(
             onDraft = { draft = it },
             busy = busy,
             model = model,
+            models = models,
             attachments = attachments,
-            onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+            onPickPhotos = { photoPicker.launch(arrayOf("image/*")) },
+            onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+            onPreviewAttachment = { file -> imagePreview = file },
             onRemoveAttachment = { file -> attachments = attachments - file },
             onModelClick = { showModels = true },
             onSend = {
@@ -919,33 +1403,146 @@ private fun ChatScreen(
     detail?.let { (title, body, _) ->
         TextDialog(title = title, body = body, onDismiss = { detail = null })
     }
+    imagePreview?.let { file ->
+        ImageLightbox(file) { imagePreview = null }
+    }
     if (showModels) {
-        Dialog(onDismissRequest = { showModels = false }) {
-            Surface(shape = RoundedCornerShape(22.dp), color = Surface1, modifier = Modifier.fillMaxWidth().padding(18.dp)) {
-                Column(Modifier.padding(18.dp)) {
-                    Text("Model", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Opencode model for new prompts", color = TextMuted, fontSize = 12.sp)
-                    Spacer(Modifier.height(12.dp))
-                    if (modelsLoading) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Loading models…", color = TextSecondary, fontSize = 13.sp)
-                        }
-                    } else if (modelsError != null) {
-                        Text(modelsError!!, color = Danger, fontSize = 13.sp)
-                    } else {
-                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                            ModelRow("Default model", model.isEmpty()) { onModel(""); showModels = false }
-                            models.forEach { m ->
-                                ModelRow(m, model == m) { onModel(m); showModels = false }
+        ModelPickerDialog(
+            model = model,
+            models = models,
+            loading = modelsLoading,
+            error = modelsError,
+            onRetry = onRefreshModels,
+            onPick = onModel,
+            onDismiss = { showModels = false }
+        )
+    }
+}
+
+@Composable
+private fun ModelPickerDialog(
+    model: String,
+    models: List<OpenCodeSessions.Model>,
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val base = modelBase(model)
+    var expanded by remember { mutableStateOf(base) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Surface1,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .8f)),
+            modifier = Modifier.fillMaxWidth().padding(14.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Model & effort", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(3.dp))
+                        Text("Model and reasoning effort for new prompts", color = TextMuted, fontSize = 12.sp)
+                    }
+                    Text(
+                        "×",
+                        color = TextMuted,
+                        fontSize = 22.sp,
+                        modifier = Modifier.clip(CircleShape).clickable(onClick = onDismiss).padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                when {
+                    loading -> Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Loading models…", color = TextSecondary, fontSize = 13.sp)
+                    }
+                    error != null && models.isEmpty() -> Column(Modifier.padding(vertical = 8.dp)) {
+                        Text(error, color = Danger, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onRetry) { Text("Retry", color = Link) }
+                    }
+                    models.isEmpty() -> Text(
+                        "No models found in OpenCode.",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                    else -> Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                        models.groupBy { it.provider }.forEach { (provider, list) ->
+                            Text(
+                                provider.ifBlank { "Models" },
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp)
+                            )
+                            list.forEach { item ->
+                                val selectedModel = base == item.id
+                                val isExpanded = expanded == item.id
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selectedModel) AccentSoft else Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                                        if (item.variants.isEmpty()) {
+                                            onPick(item.id)
+                                            onDismiss()
+                                        } else {
+                                            expanded = if (isExpanded) "" else item.id
+                                        }
+                                    }
+                                ) {
+                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    item.name,
+                                                    color = TextPrimary,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = if (selectedModel) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    item.id.substringAfter('/'),
+                                                    color = TextMuted,
+                                                    fontSize = 10.sp,
+                                                    fontFamily = Mono,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (selectedModel) {
+                                                Text("✓", color = Link, fontWeight = FontWeight.Bold)
+                                                Spacer(Modifier.width(6.dp))
+                                            }
+                                            if (item.variants.isNotEmpty()) {
+                                                Text(if (isExpanded) "⌄" else "›", color = TextMuted, fontSize = 16.sp)
+                                            }
+                                        }
+                                        if (isExpanded && item.variants.isNotEmpty()) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                VariantChip("Default", model == item.id) {
+                                                    onPick(item.id)
+                                                    onDismiss()
+                                                }
+                                                item.variants.forEach { variant ->
+                                                    val choice = item.id + "#" + variant
+                                                    VariantChip(variant, model == choice) {
+                                                        onPick(choice)
+                                                        onDismiss()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
                             }
                         }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    TextButton(onClick = { showModels = false }, modifier = Modifier.align(Alignment.End)) {
-                        Text("Close", color = Link)
                     }
                 }
             }
@@ -954,15 +1551,19 @@ private fun ChatScreen(
 }
 
 @Composable
-private fun ModelRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(if (selected) AccentSoft else Color.Transparent)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun VariantChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (selected) Link else Surface2,
+        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick)
     ) {
-        Text(label, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        if (selected) Text("✓", color = Link, fontWeight = FontWeight.Bold)
+        Text(
+            label,
+            color = if (selected) Bg else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+        )
     }
 }
 
@@ -1015,7 +1616,7 @@ private fun buildChatRows(source: List<OpenCodeSessions.Entry>, showTools: Boole
 @Composable
 private fun EntryItem(entry: OpenCodeSessions.Entry, onDetail: (String, String) -> Unit) {
     when (entry.kind) {
-        OpenCodeSessions.Entry.USER -> UserBubble(entry.text)
+        OpenCodeSessions.Entry.USER -> UserBubble(entry.text, attachments = entry.attachments)
         OpenCodeSessions.Entry.ASSISTANT -> AssistantBubble(entry.text)
         OpenCodeSessions.Entry.THINKING -> ThinkingCard(entry.text) { onDetail("Thinking", entry.text) }
         OpenCodeSessions.Entry.TOOL -> ToolCard(entry) { onDetail(prettyTool(entry.toolName), toolDetails(entry)) }
@@ -1235,21 +1836,82 @@ private fun CompactToolRow(entry: OpenCodeSessions.Entry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun UserBubble(text: String) {
+private fun UserBubble(
+    text: String,
+    localFiles: List<File> = emptyList(),
+    attachments: List<OpenCodeSessions.Attachment> = emptyList()
+) {
+    val imageFiles = remember(localFiles) { localFiles.filter(::isImageFile) }
+    val fileOnly = remember(localFiles) { localFiles.filterNot(::isImageFile) }
+    val apiImages = remember(attachments) { attachments.filter { it.isImage() } }
+    val apiFiles = remember(attachments) { attachments.filterNot { it.isImage() } }
+    val hasImages = imageFiles.isNotEmpty() || apiImages.isNotEmpty()
+    val hasFiles = fileOnly.isNotEmpty() || apiFiles.isNotEmpty()
+    var preview by remember { mutableStateOf<Any?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Surface(
-            color = UserBubbleColor,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
-            modifier = Modifier.widthIn(max = 320.dp)
-        ) {
-            Text(
-                text,
-                color = TextPrimary,
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (hasImages || hasFiles) {
+                Column(
+                    modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(18.dp))
+                        .background(UserBubbleColor).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    if (hasImages) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            imageFiles.forEach { file ->
+                                AttachmentImage(
+                                    model = file,
+                                    modifier = Modifier.size(132.dp).clip(RoundedCornerShape(12.dp)),
+                                    maxSide = 480
+                                ) { preview = file }
+                            }
+                            apiImages.forEach { attachment ->
+                                AttachmentImage(
+                                    model = attachment,
+                                    modifier = Modifier.size(132.dp).clip(RoundedCornerShape(12.dp)),
+                                    maxSide = 480
+                                ) { preview = attachment }
+                            }
+                        }
+                    }
+                    if (hasFiles) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            fileOnly.forEach { file ->
+                                FileChip(file.name, formatBytes(file.length()))
+                            }
+                            apiFiles.forEach { attachment ->
+                                FileChip(attachment.name)
+                            }
+                        }
+                    }
+                }
+            }
+            if (text.isNotBlank()) {
+                Surface(
+                    color = UserBubbleColor,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                    modifier = Modifier.widthIn(max = 320.dp)
+                ) {
+                    Text(
+                        text,
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
+    }
+    preview?.let { source ->
+        ImageLightbox(source) { preview = null }
     }
 }
 
@@ -1271,7 +1933,10 @@ private sealed class MarkdownBlock {
     data class Code(val text: String) : MarkdownBlock()
     data class Heading(val text: String, val level: Int) : MarkdownBlock()
     data class Bullet(val text: String) : MarkdownBlock()
+    data class Numbered(val marker: String, val text: String) : MarkdownBlock()
 }
+
+private val NUMBERED_LIST = Regex("^(\\d+)\\.\\s+(.*)$")
 
 private fun parseMarkdown(text: String): List<MarkdownBlock> {
     val lines = text.replace("\r\n", "\n").split("\n")
@@ -1313,6 +1978,13 @@ private fun parseMarkdown(text: String): List<MarkdownBlock> {
         if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
             flush()
             blocks.add(MarkdownBlock.Bullet(trimmed.substring(2).trim()))
+            i++
+            continue
+        }
+        val numbered = NUMBERED_LIST.matchEntire(trimmed)
+        if (numbered != null) {
+            flush()
+            blocks.add(MarkdownBlock.Numbered(numbered.groupValues[1], numbered.groupValues[2].trim()))
             i++
             continue
         }
@@ -1403,6 +2075,17 @@ private fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
                 )
                 is MarkdownBlock.Bullet -> Row(Modifier.fillMaxWidth()) {
                     Text("•", color = Accent, fontSize = 15.sp, modifier = Modifier.padding(end = 7.dp))
+                    Text(inlineMarkdown(block.text), color = TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
+                }
+                is MarkdownBlock.Numbered -> Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        "${block.marker}.",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        fontFamily = Mono,
+                        lineHeight = 22.sp,
+                        modifier = Modifier.width(26.dp)
+                    )
                     Text(inlineMarkdown(block.text), color = TextPrimary, fontSize = 15.sp, lineHeight = 22.sp)
                 }
                 is MarkdownBlock.Paragraph -> Text(
@@ -1503,8 +2186,11 @@ private fun Composer(
     onDraft: (String) -> Unit,
     busy: Boolean,
     model: String,
+    models: List<OpenCodeSessions.Model>,
     attachments: List<File>,
-    onAttach: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onPreviewAttachment: (File) -> Unit,
     onRemoveAttachment: (File) -> Unit,
     onModelClick: () -> Unit,
     onSend: () -> Unit,
@@ -1513,58 +2199,113 @@ private fun Composer(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         if (attachments.isNotEmpty()) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 attachments.forEach { file ->
-                    Surface(shape = RoundedCornerShape(50), color = Surface2) {
-                        Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(file.name.take(30), color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("×", color = TextMuted, fontSize = 15.sp, modifier = Modifier.clip(CircleShape).clickable { onRemoveAttachment(file) }.padding(horizontal = 6.dp))
+                    if (isImageFile(file)) {
+                        Box(Modifier.size(68.dp)) {
+                            AttachmentImage(
+                                model = file,
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
+                                maxSide = 320
+                            ) { onPreviewAttachment(file) }
+                            Box(
+                                Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(Surface3)
+                                    .clickable { onRemoveAttachment(file) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("×", color = TextPrimary, fontSize = 13.sp)
+                            }
+                        }
+                    } else {
+                        Surface(shape = RoundedCornerShape(12.dp), color = Surface2) {
+                            Row(
+                                Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Image(
+                                    painterResource(R.drawable.ic_files),
+                                    null,
+                                    modifier = Modifier.size(13.dp),
+                                    colorFilter = ColorFilter.tint(TextSecondary)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Column(Modifier.widthIn(max = 150.dp)) {
+                                    Text(
+                                        file.name,
+                                        color = TextPrimary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(formatBytes(file.length()), color = TextMuted, fontSize = 10.sp)
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "×",
+                                    color = TextMuted,
+                                    fontSize = 15.sp,
+                                    modifier = Modifier.clip(CircleShape).clickable { onRemoveAttachment(file) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Surface2,
+                color = Surface1,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .8f)),
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onModelClick)
             ) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("◇", color = Mint, fontSize = 12.sp)
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        model.ifEmpty { "Default model" },
+                        modelLabel(model, models),
                         color = TextSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 210.dp)
+                        modifier = Modifier.widthIn(max = 200.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Text("⌄", color = TextMuted, fontSize = 11.sp)
                 }
             }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onPickPhotos, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    painterResource(R.drawable.ic_photo),
+                    contentDescription = "Attach from gallery",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(onClick = onPickFiles, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    painterResource(R.drawable.ic_files),
+                    contentDescription = "Attach files",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
+        Spacer(Modifier.height(4.dp))
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = Surface1,
             border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .9f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(Modifier.padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
-                IconButton(onClick = onAttach, modifier = Modifier.size(38.dp)) {
-                    Icon(
-                        painterResource(R.drawable.ic_files),
-                        contentDescription = "Attach photos or files",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Spacer(Modifier.width(2.dp))
+            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -1575,7 +2316,7 @@ private fun Composer(
                     decorationBox = { inner ->
                         Box {
                             if (draft.isEmpty()) {
-                                Text("Message OpenCode…", color = TextMuted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 0.dp))
+                                Text("Message OpenCode…", color = TextMuted, fontSize = 15.sp)
                             }
                             inner()
                         }
@@ -1601,6 +2342,117 @@ private fun Composer(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun decodeImageFile(file: File, maxSide: Int): Bitmap? = try {
+    PhotoViewerDialog.decode(file, maxSide)
+} catch (e: Exception) {
+    null
+}
+
+private fun decodeImageBase64(data: String, maxSide: Int): Bitmap? {
+    return try {
+        val bytes = Base64.decode(data, Base64.DEFAULT)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxSide) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    } catch (e: Exception) {
+        null
+    }
+}
+
+@Composable
+private fun AttachmentImage(
+    model: Any,
+    modifier: Modifier = Modifier,
+    maxSide: Int = 480,
+    onClick: (() -> Unit)? = null
+) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, model, maxSide) {
+        value = withContext(Dispatchers.IO) {
+            when (model) {
+                is File -> decodeImageFile(model, maxSide)
+                is OpenCodeSessions.Attachment -> decodeImageBase64(model.data ?: "", maxSide)
+                else -> null
+            }
+        }
+    }
+    val clickableModifier = if (onClick != null) modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick) else modifier
+    Box(clickableModifier.background(Surface2), contentAlignment = Alignment.Center) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Image attachment",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.5.dp, color = TextMuted)
+        }
+    }
+}
+
+@Composable
+private fun ImageLightbox(source: Any, onDismiss: () -> Unit) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, source) {
+        value = withContext(Dispatchers.IO) {
+            when (source) {
+                is File -> decodeImageFile(source, 2400)
+                is OpenCodeSessions.Attachment -> decodeImageBase64(source.data ?: "", 2400)
+                else -> null
+            }
+        }
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = bitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Attachment preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileChip(name: String, sizeLabel: String? = null) {
+    Surface(shape = RoundedCornerShape(10.dp), color = Surface3.copy(alpha = .55f)) {
+        Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painterResource(R.drawable.ic_files),
+                null,
+                modifier = Modifier.size(13.dp),
+                colorFilter = ColorFilter.tint(TextSecondary)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                name,
+                color = TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp)
+            )
+            if (!sizeLabel.isNullOrEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(sizeLabel, color = TextMuted, fontSize = 10.sp)
             }
         }
     }
@@ -1710,11 +2562,14 @@ private fun TerminalScreen(
     project: File,
     command: String?,
     onCommandHandled: () -> Unit,
+    pane: PocketTerminal?,
+    onPane: (PocketTerminal) -> Unit,
+    error: String?,
+    onError: (String?) -> Unit,
     onMenu: () -> Unit
 ) {
     val context = LocalContext.current
-    var pane by remember { mutableStateOf<PocketTerminal?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val callbacks = remember {
         object : PocketTerminal.Callbacks {
             override fun launchMenu() {}
@@ -1728,22 +2583,55 @@ private fun TerminalScreen(
             override fun onAgentEnd() {}
             override fun onTerminalStateChanged() {}
             override fun onTerminalText(transcript: String) {}
-            override fun onTerminalError(description: String) { error = description }
+            override fun onTerminalError(description: String) { onError(description) }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        TopBar("Terminal", onMenu)
-        DividerLine()
-        error?.let { Text(it, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(12.dp)) }
-        Box(Modifier.fillMaxSize().background(Color(0xFF0D0F14))) {
-            AndroidView(
-                factory = { ctx -> PocketTerminal(ctx, callbacks).also { pane = it } },
-                modifier = Modifier.fillMaxSize()
+    Box(Modifier.fillMaxSize().background(Color(0xFF0F0F0F))) {
+        AndroidView(
+            factory = { ctx ->
+                val existing = pane
+                if (existing != null) {
+                    existing
+                } else {
+                    PocketTerminal(ctx, callbacks).also { created ->
+                        mainHandler.post { onPane(created) }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(34.dp)
+                .clip(CircleShape).background(Surface1.copy(alpha = .72f)).clickable(onClick = onMenu),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_menu),
+                contentDescription = "Open menu",
+                tint = TextSecondary,
+                modifier = Modifier.size(17.dp)
             )
         }
+        error?.let { message ->
+            Surface(
+                color = Surface1.copy(alpha = .94f),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Danger.copy(alpha = .4f)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp, start = 16.dp, end = 16.dp)
+            ) {
+                Text(message, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+            }
+        }
     }
-    LaunchedEffect(pane) {
+    LaunchedEffect(pane, command) {
         val p = pane ?: return@LaunchedEffect
+        if (p.isOpen) {
+            if (!command.isNullOrBlank()) {
+                p.runLine(command)
+                onCommandHandled()
+            }
+            return@LaunchedEffect
+        }
         var created: TerminalSession? = null
         try {
             created = withContext(Dispatchers.IO) { runtime.terminal(project, p) }
@@ -1751,6 +2639,7 @@ private fun TerminalScreen(
                 if (!p.isOpen) {
                     p.attach(created!!)
                     created = null
+                    onError(null)
                     p.keyboard()
                     if (!command.isNullOrBlank()) {
                         p.runLine(command)
@@ -1766,12 +2655,7 @@ private fun TerminalScreen(
             }
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "Could not start terminal."
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            pane?.dispose()
+            onError(e.message ?: "Could not start terminal.")
         }
     }
 }

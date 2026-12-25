@@ -44,7 +44,6 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
     private final Callbacks callbacks;
     private final TextView ctrlKey;
     private final TextView altKey;
-    private final TextView launch;
     private final TextView keysToggle;
     private final HorizontalScrollView extraKeys;
     private TerminalSession session;
@@ -59,10 +58,6 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         setOrientation(VERTICAL);
         setBackgroundColor(BACKGROUND);
 
-        launch = action(context, "Open shell", "Open Bash", BLUE, () -> {
-            if (isOpen()) callbacks.launchMenu();
-            else callbacks.startShell();
-        });
         keysToggle = action(context, "Keys", "Show or hide terminal keys", BLUE, this::toggleExtraKeys);
         keysToggle.setBackground(tap(context, ELEVATED, 10));
         TextView keyboardButton = action(context, "⌨", "Show keyboard", BLUE, this::keyboard);
@@ -90,10 +85,10 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         extraKeys = new HorizontalScrollView(context);
         extraKeys.setHorizontalScrollBarEnabled(false);
         extraKeys.setFillViewport(true);
-        extraKeys.setBackgroundColor(BACKGROUND);
+        extraKeys.setBackgroundColor(SURFACE);
         LinearLayout keys = new LinearLayout(context);
         keys.setGravity(Gravity.CENTER_VERTICAL);
-        keys.setPadding(dp(context, 8), dp(context, 3), dp(context, 8), dp(context, 5));
+        keys.setPadding(dp(context, 8), dp(context, 5), dp(context, 8), dp(context, 5));
         key(keys, "Paste", "Paste copied text into the terminal", this::paste);
         ctrlKey = key(keys, "Ctrl", "Control", this::toggleControl);
         altKey = key(keys, "Alt", "Alt", this::toggleAlt);
@@ -112,17 +107,20 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
             .getBoolean("extra_keys_visible", true);
         extraKeys.setVisibility(showKeys ? VISIBLE : GONE);
         keysToggle.setSelected(showKeys);
-        keysToggle.setBackground(tap(context, showKeys ? ELEVATED : BACKGROUND, 10));
+        keysToggle.setBackground(tap(context, showKeys ? ELEVATED : SURFACE, 10));
         addView(extraKeys);
+
+        android.view.View divider = new android.view.View(context);
+        divider.setBackgroundColor(SEPARATOR);
+        addView(divider, new LayoutParams(-1, Math.max(1, dp(context, 1))));
 
         LinearLayout controls = new LinearLayout(context);
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.setPadding(dp(context, 10), dp(context, 2), dp(context, 10), dp(context, 4));
-        controls.setBackgroundColor(BACKGROUND);
-        controls.addView(launch, new LayoutParams(-2, dp(context, 38)));
+        controls.setPadding(dp(context, 10), dp(context, 4), dp(context, 10), dp(context, 4));
+        controls.setBackgroundColor(SURFACE);
         controls.addView(new android.view.View(context), new LayoutParams(0, 1, 1));
-        controls.addView(keysToggle, new LayoutParams(-2, dp(context, 38)));
-        controls.addView(keyboardButton, new LayoutParams(dp(context, 48), dp(context, 38)));
+        controls.addView(keysToggle, new LayoutParams(-2, dp(context, 36)));
+        controls.addView(keyboardButton, new LayoutParams(dp(context, 46), dp(context, 36)));
         addView(controls);
     }
 
@@ -157,8 +155,6 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         dispose();
         session = next;
         view.attachSession(next);
-        launch.setText("Agents");
-        launch.setContentDescription("Interactive agent options");
     }
 
     void dispose() {
@@ -167,8 +163,6 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         codexRunning = false;
         if (old != null && old.getPid() > 0 && old.isRunning()) old.finishIfRunning();
         view.attachSession(null);
-        launch.setText("Open shell");
-        launch.setContentDescription("Open Bash");
         callbacks.onTerminalStateChanged();
     }
 
@@ -205,7 +199,7 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         boolean visible = extraKeys.getVisibility() != VISIBLE;
         extraKeys.setVisibility(visible ? VISIBLE : GONE);
         keysToggle.setSelected(visible);
-        keysToggle.setBackground(tap(getContext(), visible ? ELEVATED : BACKGROUND, 10));
+        keysToggle.setBackground(tap(getContext(), visible ? ELEVATED : SURFACE, 10));
         getContext().getSharedPreferences("terminal_ui", Context.MODE_PRIVATE).edit()
             .putBoolean("extra_keys_visible", visible).apply();
     }
@@ -323,9 +317,9 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
     void applyTheme() {
         setBackgroundColor(BACKGROUND);
         view.setBackgroundColor(BACKGROUND);
-        extraKeys.setBackgroundColor(BACKGROUND);
+        extraKeys.setBackgroundColor(SURFACE);
         keysToggle.setBackground(tap(getContext(), extraKeys.getVisibility() == VISIBLE
-            ? ELEVATED : BACKGROUND, 10));
+            ? ELEVATED : SURFACE, 10));
         onEmulatorSet();
         view.onScreenUpdated();
     }
@@ -358,8 +352,6 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
 
     @Override public void onSessionFinished(TerminalSession source) {
         if (source != session) return;
-        launch.setText("Open shell");
-        launch.setContentDescription("Open Bash");
         if (codexRunning) {
             codexRunning = false;
             callbacks.onAgentEnd();
