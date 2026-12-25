@@ -19,13 +19,14 @@ android {
     namespace 'dev.codexpocket'
     compileSdk 35
     defaultConfig {
-        applicationId System.getenv('POCKET_APPLICATION_ID') ?: 'dev.codexpocket'
+        def pocketAppId = System.getenv('POCKET_APPLICATION_ID') ?: 'dev.codexpocket'
+        applicationId pocketAppId
         minSdk 26
         targetSdk 35
-        versionCode 30
-        versionName '0.9.0'
+        versionCode 31
+        versionName '0.9.1'
         ndk { abiFilters 'arm64-v8a' }
-        def sideBuild = (System.getenv('POCKET_APPLICATION_ID') ?: 'dev.codexpocket') != 'dev.codexpocket'
+        def sideBuild = pocketAppId == 'dev.codexpocket.keepalive'
         manifestPlaceholders = [
             pocketLabel: sideBuild ? 'Pocket KeepAlive' : 'Pocket Agents',
             pocketIcon: sideBuild ? '@drawable/ic_pocket_agents_keepalive' : '@drawable/ic_pocket_agents'

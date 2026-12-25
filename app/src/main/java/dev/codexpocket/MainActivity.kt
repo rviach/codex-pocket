@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -77,6 +78,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import com.termux.terminal.TerminalSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -261,16 +265,17 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
         screen = Screen.Chat
     }
 
-    fun sendPrompt(text: String) {
-        if (text.isBlank() || busy) return
+    fun sendPrompt(text: String, files: List<File> = emptyList()) {
+        if ((text.isBlank() && files.isEmpty()) || busy) return
         if (!runtime.providerInstalled("OpenCode")) {
             Toast.makeText(context, "Install OpenCode in AI & account first.", Toast.LENGTH_LONG).show()
             screen = Screen.Providers
             return
         }
+        val prompt = text.trim().ifEmpty { if (files.isNotEmpty()) "Please inspect the attached file(s)." else "" }
         busy = true
         status = "Starting OpenCode…"
-        pendingUser = text.trim()
+        pendingUser = prompt
         val sendSession = sessionId
         scope.launch {
             var newSession = sendSession
@@ -278,7 +283,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
             withContext(Dispatchers.IO) {
                 try {
                     val exit = runtime.askAgent(
-                        "OpenCode", project, sendSession, model, "", text.trim(), emptyList()
+                        "OpenCode", project, sendSession, model, "", prompt, files
                     ) { line ->
                         val event = SessionHistory.parse(line)
                         if (event != null) {
@@ -395,7 +400,7 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                     onMenu = { refreshSessions(); scope.launch { drawerState.open() } },
                     onProject = { screen = Screen.Projects },
                     onNewChat = { startNewChat() },
-                    onSend = { sendPrompt(it) },
+                    onSend = { text, files -> sendPrompt(text, files) },
                     onStop = { stopPrompt() },
                     onLoadEarlier = { loadEarlier() },
                     onModel = { model = it; prefs.edit().putString("agent_model:OpenCode", it).apply() },
@@ -437,6 +442,33 @@ private fun PocketApp(activity: MainActivity, prefs: SharedPreferences) {
                 )
             }
         }
+    }
+}
+
+private fun copyAttachment(context: Context, project: File, uri: Uri): File? {
+    return try {
+        val dir = File(project, ".pocket/attachments").apply { mkdirs() }
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        var name = "file"
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+            }
+        }
+        var safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "file" }
+        if (!safe.contains('.')) {
+            if (mime == "image/png") safe += ".png"
+            else if (mime == "image/jpeg" || mime == "image/jpg") safe += ".jpg"
+            else if (mime == "image/webp") safe += ".webp"
+        }
+        val output = File(dir, UUID.randomUUID().toString().take(8) + "-" + safe)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            output.outputStream().use { stream -> input.copyTo(stream) }
+        } ?: return null
+        output
+    } catch (e: Exception) {
+        null
     }
 }
 
@@ -705,7 +737,7 @@ private fun ChatScreen(
     onMenu: () -> Unit,
     onProject: () -> Unit,
     onNewChat: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, List<File>) -> Unit,
     onStop: () -> Unit,
     onLoadEarlier: () -> Unit,
     onModel: (String) -> Unit,
@@ -714,6 +746,14 @@ private fun ChatScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
+    var attachments by remember { mutableStateOf<List<File>>(emptyList()) }
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            val copied = uris.mapNotNull { copyAttachment(context, project, it) }
+            if (copied.isNotEmpty()) attachments = attachments + copied
+            if (copied.size < uris.size) Toast.makeText(context, "Could not attach some files.", Toast.LENGTH_SHORT).show()
+        }
+    }
     var detail by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var showModels by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -859,12 +899,17 @@ private fun ChatScreen(
             onDraft = { draft = it },
             busy = busy,
             model = model,
+            attachments = attachments,
+            onAttach = { attachmentPicker.launch(arrayOf("*/*")) },
+            onRemoveAttachment = { file -> attachments = attachments - file },
             onModelClick = { showModels = true },
             onSend = {
                 val text = draft
-                if (text.isNotBlank()) {
+                if (text.isNotBlank() || attachments.isNotEmpty()) {
+                    val files = attachments
                     draft = ""
-                    onSend(text)
+                    attachments = emptyList()
+                    onSend(text, files)
                 }
             },
             onStop = onStop
@@ -1458,12 +1503,31 @@ private fun Composer(
     onDraft: (String) -> Unit,
     busy: Boolean,
     model: String,
+    attachments: List<File>,
+    onAttach: () -> Unit,
+    onRemoveAttachment: (File) -> Unit,
     onModelClick: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)) {
+        if (attachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                attachments.forEach { file ->
+                    Surface(shape = RoundedCornerShape(50), color = Surface2) {
+                        Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(file.name.take(30), color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("×", color = TextMuted, fontSize = 15.sp, modifier = Modifier.clip(CircleShape).clickable { onRemoveAttachment(file) }.padding(horizontal = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Surface2,
@@ -1491,7 +1555,16 @@ private fun Composer(
             border = androidx.compose.foundation.BorderStroke(1.dp, Stroke.copy(alpha = .9f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+                IconButton(onClick = onAttach, modifier = Modifier.size(38.dp)) {
+                    Icon(
+                        painterResource(R.drawable.ic_files),
+                        contentDescription = "Attach photos or files",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -1514,7 +1587,7 @@ private fun Composer(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(if (busy) Surface3 else Accent)
-                        .clickable { if (busy) onStop() else if (draft.isNotBlank()) onSend() },
+                        .clickable { if (busy) onStop() else if (draft.isNotBlank() || attachments.isNotEmpty()) onSend() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (busy) {
@@ -1671,11 +1744,13 @@ private fun TerminalScreen(
     }
     LaunchedEffect(pane) {
         val p = pane ?: return@LaunchedEffect
+        var created: TerminalSession? = null
         try {
-            val session = withContext(Dispatchers.IO) { runtime.terminal(project, p) }
-            withContext(Dispatchers.Main) {
+            created = withContext(Dispatchers.IO) { runtime.terminal(project, p) }
+            withContext(Dispatchers.Main.immediate) {
                 if (!p.isOpen) {
-                    p.attach(session)
+                    p.attach(created!!)
+                    created = null
                     p.keyboard()
                     if (!command.isNullOrBlank()) {
                         p.runLine(command)
@@ -1683,6 +1758,13 @@ private fun TerminalScreen(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            created?.let { session ->
+                withContext(NonCancellable) {
+                    runCatching { session.finishIfRunning() }
+                }
+            }
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not start terminal."
         }

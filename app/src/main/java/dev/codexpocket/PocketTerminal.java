@@ -377,7 +377,9 @@ final class PocketTerminal extends LinearLayout implements TerminalViewClient, T
         ClipData clip = getContext().getSystemService(ClipboardManager.class).getPrimaryClip();
         TerminalEmulator emulator = source.getEmulator();
         if (clip != null && clip.getItemCount() > 0 && emulator != null && isOpen()) {
-            emulator.paste(clip.getItemAt(0).coerceToText(getContext()).toString());
+            String text = clip.getItemAt(0).coerceToText(getContext()).toString();
+            text = text.replaceAll("[\\r\\n]+$", "");
+            if (!text.isEmpty()) emulator.paste(text);
         }
     }
 

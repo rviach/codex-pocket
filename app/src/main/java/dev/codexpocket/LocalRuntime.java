@@ -933,6 +933,7 @@ final class LocalRuntime {
                  List<File> attachments, Consumer<String> event) throws Exception {
         prepare(project);
         if (!providerInstalled(provider)) throw new IOException("Install " + provider + " from AI providers first.");
+        cancelled = false;
         String id = session == null || session.isEmpty() ? UUID.randomUUID().toString() : session;
         List<String> args = prootArgs(project, "/workspace", false);
         String command;
@@ -948,6 +949,10 @@ final class LocalRuntime {
             StringBuilder cli = new StringBuilder("opencode run --format json");
             if (session != null && !session.isEmpty()) cli.append(" --session ").append(shellQuote(session));
             if (!model.isEmpty()) cli.append(" --model ").append(shellQuote(model));
+            for (File attachment : attachments) {
+                String rel = project.toPath().relativize(attachment.toPath()).toString();
+                cli.append(" --file ").append(shellQuote("/workspace/" + rel));
+            }
             cli.append(' ').append(shellQuote(withAttachmentPaths(project, prompt, attachments)));
             command = cli.toString();
         }
